@@ -5,7 +5,8 @@
 //! single commit, not cumulatively.
 
 use crate::parsed_coz::VerifiedCoz;
-use crate::state::{AuthRoot, PrincipalRoot, StateRoot, TaggedCzd};
+use crate::signer::{Signer, SoftwareSigner};
+use crate::state::{AuthRoot, PrincipalRoot, StateRoot};
 
 // ============================================================================
 // Commit
@@ -14,28 +15,57 @@ use crate::state::{AuthRoot, PrincipalRoot, StateRoot, TaggedCzd};
 /// A finalized, atomic bundle of cozies.
 ///
 /// Per SPEC §4:
-/// - `Commit ID = MR(sort(czd₀, czd₁, ...))` for cozies in this commit only
+/// - `TR = MR(TX₀, TX₁, ...)` over this commit's transactions "in order as given by the principal",
+///   the commit transaction last (§3.7.5)
 /// - `CS = MR(AS, Commit ID)` binds the auth state to the commit
 /// - `arrow = MR(pre, fwd, TMR)` on the closing `commit/create` cz references the previous commit's
 ///   CS (or promoted AS for genesis)
 ///
 /// A Commit is immutable once finalized.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(not(any(test, feature = "test-utils")), derive(Clone))]
 pub struct Commit {
-    /// Transactions in this commit.
-    pub(crate) transactions: Vec<crate::transaction::Transaction>,
+    /// The mutation transactions, in signed order.
+    mutations: Vec<crate::transaction::Transaction>,
+    /// The commit transaction, the last of the bundle.
+    commit_tx: crate::transaction::Transaction,
     /// Transaction Root: Merkle root of coz czds.
     tr: crate::transaction_root::TransactionRoot,
-    /// Auth State at the end of this commit.
-    ar: AuthRoot,
-    /// State Root at the end of this commit.
-    sr: StateRoot,
+    /// Auth Root at the end of this commit; `None` when the commit left no
+    /// key (SPEC 3.7: an empty component is omitted).
+    ar: Option<AuthRoot>,
+    /// State Root at the end of this commit; `None` when the commit left no
+    /// key and the principal holds no data.
+    sr: Option<StateRoot>,
     /// Principal Root at the end of this commit.
     pr: PrincipalRoot,
+    /// The Principal Tree root's child digests at the end of this commit,
+    /// per family active then, in fold order (SR when there is one, CR,
+    /// then the PR-level nonces): what `pr` folds (SPEC 3.7.1), kept so a
+    /// proof opens `pr` by reading them, not by rebuilding the tree.
+    pt_children: crate::state_trees::Children,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Clone for Commit {
+    fn clone(&self) -> Self {
+        crate::probe::commit_cloned();
+        Self {
+            mutations: self.mutations.clone(),
+            commit_tx: self.commit_tx.clone(),
+            tr: self.tr.clone(),
+            ar: self.ar.clone(),
+            sr: self.sr.clone(),
+            pr: self.pr.clone(),
+            pt_children: self.pt_children.clone(),
+        }
+    }
 }
 
 impl Commit {
-    /// Create a new finalized commit from cozies and computed states.
+    /// Create a new finalized commit from cozies and computed states. The
+    /// last transaction is the commit transaction: the caller has checked
+    /// the shape of `transactions` ([`crate::replay::check_transactions`]).
     ///
     /// # Errors
     ///
@@ -43,34 +73,48 @@ impl Commit {
     pub(crate) fn new(
         transactions: Vec<crate::transaction::Transaction>,
         tr: crate::transaction_root::TransactionRoot,
-        ar: AuthRoot,
-        sr: StateRoot,
+        ar: Option<AuthRoot>,
+        sr: Option<StateRoot>,
         pr: PrincipalRoot,
+        pt_children: crate::state_trees::Children,
     ) -> crate::error::Result<Self> {
-        if transactions.is_empty() {
-            return Err(crate::error::Error::EmptyCommit);
-        }
+        let mut mutations = transactions;
+        let commit_tx = mutations.pop().ok_or(crate::error::Error::EmptyCommit)?;
         Ok(Self {
-            transactions,
+            mutations,
+            commit_tx,
             tr,
             ar,
             sr,
             pr,
+            pt_children,
         })
     }
 
-    /// Get the cozies in this commit.
-    pub fn transactions(&self) -> &[crate::transaction::Transaction] {
-        &self.transactions
+    /// The Principal Tree root's children at the end of this commit.
+    pub(crate) fn pt_children(&self) -> &crate::state_trees::Children {
+        &self.pt_children
+    }
+
+    /// The mutation transactions, in signed order, without the commit
+    /// transaction.
+    pub fn mutations(&self) -> &[crate::transaction::Transaction] {
+        &self.mutations
+    }
+
+    /// Every transaction of the bundle in signed order: the mutations,
+    /// then the commit transaction.
+    pub fn transactions(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &crate::transaction::Transaction> {
+        self.mutations
+            .iter()
+            .chain(std::iter::once(&self.commit_tx))
     }
 
     /// Returns the commit transaction, which is the final logical transaction of the atomic bundle.
-    ///
-    /// `Commit::new` (the only constructor) rejects an empty `transactions`
-    /// with `Error::EmptyCommit`, and nothing mutates `transactions` after
-    /// construction -- a live `Commit` always has at least one.
     pub fn commit_tx(&self) -> &crate::transaction::Transaction {
-        self.transactions.last().unwrap()
+        &self.commit_tx
     }
 
     /// Returns a flat vector of all cozies (mutations + commit).
@@ -81,7 +125,7 @@ impl Commit {
     /// Iterates over all cozies in this commit bundle (mutations followed by the commit/create
     /// synthetic coz).
     pub fn iter_all_cozies(&self) -> impl Iterator<Item = &VerifiedCoz> {
-        self.transactions.iter().flat_map(|tx| tx.0.iter())
+        self.transactions().flat_map(|tx| tx.0.iter())
     }
 
     /// Get the Commit ID (Merkle root of this commit's czds).
@@ -89,14 +133,16 @@ impl Commit {
         &self.tr
     }
 
-    /// Get the State Root at the end of this commit.
-    pub fn sr(&self) -> &StateRoot {
-        &self.sr
+    /// Get the State Root at the end of this commit; `None` when the commit
+    /// left a principal with no keys and no data.
+    pub fn sr(&self) -> Option<&StateRoot> {
+        self.sr.as_ref()
     }
 
-    /// Get the Auth State at the end of this commit.
-    pub fn auth_root(&self) -> &AuthRoot {
-        &self.ar
+    /// Get the Auth Root at the end of this commit; `None` when the commit
+    /// left a principal with no keys.
+    pub fn auth_root(&self) -> Option<&AuthRoot> {
+        self.ar.as_ref()
     }
 
     /// Get the Principal Root at the end of this commit.
@@ -161,22 +207,6 @@ impl PendingCommit {
         self.len() == 0
     }
 
-    /// Check if the pending commit has no mutation content to finalize.
-    ///
-    /// True when there are no cozies at all, or when every cozy present
-    /// is a finalizer (carries `arrow`, see `Transaction::is_commit`) --
-    /// a commit/create with no mutation cozies behind it has no
-    /// substance to finalize, matching [commit-one-or-more]'s evident
-    /// intent (docs/specs/transactions.md). Subsumes the zero-cozy case
-    /// via the same vacuous-truth property `is_empty()` relies on
-    /// (`.all()` over an empty iterator is `true`), so callers gating a
-    /// finalize on "is there anything to finalize" should use this, not
-    /// `is_empty()` -- `is_empty()` keeps the ordinary collection
-    /// meaning (`len() == 0`), distinct from "insubstantial."
-    pub fn is_finalizer_only(&self) -> bool {
-        self.iter_all_cozies().all(|cz| cz.arrow().is_some())
-    }
-
     /// Get the number of pending cozies.
     pub fn len(&self) -> usize {
         self.iter_all_cozies().count()
@@ -206,34 +236,22 @@ impl PendingCommit {
             (&[][..], None)
         };
 
-        let mut tx_roots = Vec::new();
-        for tx in mutations {
-            let tx_czds: Vec<TaggedCzd<'_>> =
-                tx.0.iter()
-                    .map(|t| TaggedCzd::new(t.czd(), t.hash_alg()))
-                    .collect();
-            if let Some(mh) = crate::transaction_root::compute_tx(&tx_czds, algs) {
-                tx_roots.push(mh);
-            }
-        }
+        let tx_roots: Vec<_> = mutations.iter().filter_map(|tx| tx.id(algs)).collect();
+        let tx_refs: Vec<&crate::multihash::MultihashDigest> = tx_roots.iter().collect();
 
-        let tmr = if tx_roots.is_empty() {
+        let tmr = if tx_refs.is_empty() {
             None
         } else {
-            let tx_refs: Vec<&crate::multihash::MultihashDigest> = tx_roots.iter().collect();
             crate::transaction_root::compute_tmr(&tx_refs, algs)
         };
 
-        if let Some(ctx) = commit_tx {
-            let ctx_czds: Vec<TaggedCzd<'_>> = ctx
-                .0
-                .iter()
-                .map(|t| TaggedCzd::new(t.czd(), t.hash_alg()))
-                .collect();
-            if let Some(tcr) = crate::transaction_root::compute_tcr(&ctx_czds, algs) {
-                let tr = crate::transaction_root::compute_tr(tmr.as_ref(), &tcr, algs);
-                return (tmr, Some(tcr), tr);
-            }
+        if let Some(ctx) = commit_tx
+            && let Some(tcr) = ctx
+                .id(algs)
+                .map(crate::transaction_root::TransactionCommitRoot)
+        {
+            let tr = crate::transaction_root::compute_tr(&tx_refs, &tcr, algs);
+            return (tmr, Some(tcr), tr);
         }
 
         (tmr, None, None)
@@ -251,48 +269,72 @@ impl PendingCommit {
     ///
     /// # Arguments
     ///
-    /// * `auth_root` - The computed Auth State after all cozies
-    /// * `sr` - The computed State Root: MR(AR, DR?, embedding?)
+    /// * `ar` - The computed Auth Root after all cozies (`None` if no key remains)
+    /// * `sr` - The computed State Root: MR(AR?, DR?, embedding?) (`None` if neither exists)
     /// * `pr` - The computed Principal Root after all cozies
+    /// * `pt_children` - The Principal Tree root's children `pr` was folded from, which the commit
+    ///   keeps
     /// * `tx_algs` - Explicit transaction algorithm set footprint (extracted from Arrow)
     ///
     /// # Errors
     ///
-    /// Returns `EmptyCommit` if no cozies exist, or if the only cozies
-    /// present are finalizers (no mutation content).
-    pub fn finalize(
+    /// The refusals of [`crate::replay::check_transactions`]: `EmptyCommit`
+    /// if no mutation transaction exists, and the arrow's misplacement.
+    pub(crate) fn finalize(
         self,
-        ar: AuthRoot,
-        sr: StateRoot,
+        ar: Option<AuthRoot>,
+        sr: Option<StateRoot>,
         pr: PrincipalRoot,
+        pt_children: crate::state_trees::Children,
         tx_algs: &[coz::HashAlg],
     ) -> crate::error::Result<Commit> {
-        if self.is_finalizer_only() {
-            return Err(crate::error::Error::EmptyCommit);
-        }
-
-        // Ensure that the last transaction actually is a commit transaction
-        let last_tx = self
-            .transactions
-            .last()
-            .ok_or(crate::error::Error::EmptyCommit)?;
-        if !last_tx.is_commit() {
-            return Err(crate::error::Error::MissingCommit);
-        }
+        crate::replay::check_transactions(&self.transactions)?;
 
         let tr = self
             .compute_tr(tx_algs)
             .ok_or(crate::error::Error::EmptyCommit)?;
 
-        Commit::new(self.transactions, tr, ar, sr, pr)
+        Commit::new(self.transactions, tr, ar, sr, pr, pt_children)
     }
+}
 
-    /// Consume the pending commit and return the cozies.
-    ///
-    /// Use this for rollback or when abandoning a pending commit.
-    pub fn into_transactions(self) -> Vec<VerifiedCoz> {
-        self.iter_all_cozies().cloned().collect()
+// ============================================================================
+// Arrow
+// ============================================================================
+
+/// Compute the Arrow digest `MR(pre, fwd, TMR)` (SPEC §4.2) at `alg`.
+///
+/// The components hash in that order, unsorted: §3.7 sorts an MR's children
+/// "unless sort order is otherwise defined", and §4.2 defines it by naming the
+/// roles `pre`, `fwd` and TMR. Sorting would let `pre` and `fwd` swap and
+/// still recompute the signed arrow. An absent `fwd` is omitted (§3.7).
+/// The one definition shared by the write path, the pre-finalize check and
+/// the verifier, so the arrow a commit signs and the one it is checked
+/// against cannot drift apart. Each component resolves through
+/// [`MultihashDigest::arrow_component_bytes`], which covers one that lacks `alg`.
+///
+/// [`MultihashDigest::arrow_component_bytes`]: crate::multihash::MultihashDigest::arrow_component_bytes
+///
+/// # Errors
+///
+/// `EmptyMultihash` if a component has no variants.
+pub(crate) fn arrow_digest(
+    alg: crate::state::HashAlg,
+    pre: &PrincipalRoot,
+    sr: Option<&StateRoot>,
+    tmr: &crate::transaction_root::TransactionMutationRoot,
+) -> crate::error::Result<Vec<u8>> {
+    let pre_bytes = pre.0.arrow_component_bytes(alg)?;
+    let tmr_bytes = tmr.0.arrow_component_bytes(alg)?;
+    // The forward SR is absent when the commit leaves no key and no data;
+    // an empty component is omitted from the root (SPEC 3.7).
+    let sr_bytes = sr.map(|sr| sr.0.arrow_component_bytes(alg)).transpose()?;
+    let mut components = vec![pre_bytes.as_ref()];
+    if let Some(sr_bytes) = sr_bytes.as_ref() {
+        components.push(sr_bytes.as_ref());
     }
+    components.push(tmr_bytes.as_ref());
+    Ok(crate::state::hash_concat_bytes(alg, &components))
 }
 
 // ============================================================================
@@ -301,56 +343,105 @@ impl PendingCommit {
 
 /// A scoped commit builder that holds an exclusive borrow of a `Principal`.
 ///
-/// Created via [`Principal::begin_commit()`]. Transactions are applied with
-/// [`apply()`](Self::apply), and the commit is finalized by calling
-/// [`finalize()`](Self::finalize) which consumes the scope and returns a
-/// reference to the new [`Commit`].
-///
-/// # Typestate Enforcement
-///
-/// The borrow checker ensures that while a `CommitScope` exists:
-/// - No external code can read or mutate the `Principal`
-/// - Intermediate state (after apply but before finalize) is unobservable
-///
-/// This structurally prevents the "pending commit trap" where consumers
-/// forget to finalize after applying cozies.
-///
-/// # Single-ParsedCoz Convenience
-///
-/// For the common case of applying a single coz as an atomic commit,
-/// use [`Principal::apply_transaction()`] instead of creating a scope manually.
-///
-/// # Example
-///
-/// ```ignore
-/// // Multi-coz commit:
-/// let mut scope = principal.begin_commit();
-/// scope.apply(vtx1)?;
-/// scope.apply(vtx2)?;
-/// let commit = scope.finalize()?;
-///
-/// // Single-coz commit (convenience):
-/// let commit = principal.apply_transaction(vtx)?;
-/// ```
+/// Created via [`Principal::begin_commit()`]; transactions go in with
+/// [`apply()`](Self::apply) and [`finalize()`](Self::finalize) consumes the
+/// scope and returns the new [`Commit`]. While it exists nothing else can read
+/// or mutate the `Principal`, so intermediate state is unobservable and a
+/// commit cannot be left applied but unfinalized. For a single coz use
+/// [`Principal::apply_transaction()`].
 #[must_use = "a CommitScope must be finalized via .finalize() to produce a Commit"]
 pub struct CommitScope<'a, S: eml::Storage = eml::MemoryStorage> {
     principal: &'a mut crate::principal::Principal<S>,
     pending: PendingCommit,
-    projected: crate::principal::Principal<S>,
+    /// A copy of the principal's state the cozies are applied to. It holds
+    /// no log, so applying never writes; the commit adopts it whole.
+    ///
+    /// What grows with the length of the history (held actions, commits,
+    /// included czds, held PRs) is shared, not copied ([`crate::grown`]),
+    /// so the copy costs what the write adds. What it still copies is the
+    /// active and revoked keys, the key timeline, the Principal Tree, the
+    /// nonce sets and the per-key latest-signed map. Each is bounded by key
+    /// churn or by what the principal chooses to hold live (nonces, which
+    /// are deleted when spent), none by the number of commits or actions:
+    /// the timeline gains a period per key added and a span per freeze, the
+    /// revoked set a key per revoke, the latest-signed map a thumbprint per
+    /// distinct signer.
+    projected: crate::principal::PrincipalState,
+    /// How many of the projected state's recorded tree changes are staged
+    /// on the tip's trees, which this scope reads its roots from.
+    synced: usize,
+    /// How the commit reached this principal: a new submission, or history
+    /// already admitted elsewhere, whose embedded signers are judged at the
+    /// commit's own `now` (SPEC 6.5, 10.7).
+    arrival: crate::principal::Arrival,
 }
 
-/// Get `digest`'s bytes for `alg`, falling back to its sole variant when
-/// `digest` doesn't carry `alg` but has exactly one variant of a different
-/// algorithm.
 impl<'a, S: eml::Storage> CommitScope<'a, S> {
-    /// Create a new commit scope for the given principal.
+    /// Create a new commit scope for the given principal. Whatever an
+    /// earlier scope left staged on the tip's trees is dropped.
     pub(crate) fn new(principal: &'a mut crate::principal::Principal<S>) -> Self {
-        let projected = principal.clone();
+        principal.discard_staged();
+        let projected = principal.state().clone();
         Self {
             principal,
             pending: PendingCommit::new(),
             projected,
+            synced: 0,
+            arrival: crate::principal::Arrival::Submitted,
         }
+    }
+
+    /// The scope of a commit that is history already admitted elsewhere.
+    pub(crate) fn held(mut self) -> Self {
+        self.arrival = crate::principal::Arrival::Held;
+        self
+    }
+
+    /// Stage the changes the applied cozies recorded on the tip's trees, so
+    /// their roots are the projected state's. A principal that is not the
+    /// tip has no trees to stage on and is read by folding its entries.
+    async fn sync_trees(&mut self) -> crate::error::Result<()> {
+        self.projected.collect_view_changes();
+        match self
+            .principal
+            .stage_changes(&self.projected, self.synced)
+            .await
+        {
+            Ok(n) => {
+                self.synced = n;
+                Ok(())
+            },
+            Err(e) => {
+                self.principal.discard_staged();
+                self.synced = 0;
+                Err(e)
+            },
+        }
+    }
+
+    /// The projected state's `component` root: the tip's staged tree, or
+    /// for a principal that is not the tip a fold of the state's entries.
+    async fn projected_root(
+        &mut self,
+        component: crate::state_trees::Component,
+    ) -> crate::error::Result<Option<crate::multihash::MultihashDigest>> {
+        let algs = self.projected.active_algs();
+        self.sync_trees().await?;
+        match self.principal.tip_trees() {
+            Some(trees) => Ok(trees.multihash(component, &algs)),
+            None => Ok(self
+                .projected
+                .fold_roots_before_commit()?
+                .multihash(component, &algs)),
+        }
+    }
+
+    /// The projected state's State Root.
+    async fn projected_sr(&mut self) -> crate::error::Result<Option<crate::state::StateRoot>> {
+        Ok(self
+            .projected_root(crate::state_trees::Component::State)
+            .await?
+            .map(crate::state::StateRoot))
     }
 
     /// Apply a verified coz within this commit scope.
@@ -363,10 +454,10 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     ///
     /// - `TimestampPast`: ParsedCoz timestamp is older than latest seen
     /// - `TimestampFuture`: ParsedCoz timestamp is too far in the future
-    /// - `NoActiveKeys`: Would leave principal with no active keys
     /// - `DuplicateKey`: Adding key already in KS
     pub fn apply(&mut self, vtx: VerifiedCoz) -> crate::error::Result<()> {
-        self.projected.apply_verified_internal(vtx.clone())?;
+        self.projected
+            .apply_verified_internal(vtx.clone(), self.arrival)?;
         self.pending
             .push_tx(crate::transaction::Transaction(vec![vtx]));
         Ok(())
@@ -376,57 +467,75 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     ///
     /// State mutations are applied sequentially to the projected state,
     /// but the cozies are grouped in the Merkle tree.
+    ///
+    /// # Errors
+    ///
+    /// `MixedTransactionTyp` if the cozies do not all carry one identical
+    /// `typ` (SPEC §4.1); nothing is applied in that case.
     pub fn apply_tx(&mut self, vts: Vec<VerifiedCoz>) -> crate::error::Result<()> {
+        let shapes: Vec<_> = vts
+            .iter()
+            .map(crate::replay::ShapeCoz::of_verified)
+            .collect();
+        crate::replay::one_typ(&shapes)?;
         let mut tx = Vec::with_capacity(vts.len());
         for vt in vts {
-            self.projected.apply_verified_internal(vt.clone())?;
+            self.projected
+                .apply_verified_internal(vt.clone(), self.arrival)?;
             tx.push(vt);
         }
         self.pending.push_tx(crate::transaction::Transaction(tx));
         Ok(())
     }
 
-    /// Finalize the commit scope, producing an immutable `Commit`.
+    /// Phase one of the two-phase commit: verify the commit and compute
+    /// every root, the commit-log append included, with nothing written.
     ///
-    /// Validates and durably records the batch on `projected` — the
-    /// independent clone `CommitScope::new` took at scope creation — and
-    /// only copies it into the live principal once that succeeds. A
-    /// `finalize_commit` failure therefore leaves the live principal
-    /// byte-identical to how it was before this call, `deleted_pending`
-    /// included: that flag is cleared inside `finalize_commit` itself,
-    /// after its durable writes, so folding the whole clone into the live
-    /// principal in one gated move carries that clear along with every
-    /// other `finalize_commit`-internal mutation (GitHub issue #77 and its
-    /// `deleted_pending` sibling — previously this assigned `*self.principal
-    /// = self.projected` *before* calling `finalize_commit`, so a failure
-    /// partway through left the live principal already mutated).
+    /// The returned [`StagedCommit`] exposes the finalized [`Commit`] and
+    /// the roots it produces, so a caller can make the commit durable
+    /// elsewhere first (the storage engine records it in the blob store,
+    /// its source of truth) and only then write the log with
+    /// [`StagedCommit::commit`]. Dropping it instead aborts: the live
+    /// principal and its log are as they were.
     ///
     /// # Errors
     ///
-    /// Returns `EmptyCommit` if no cozies were applied.
-    pub fn finalize(mut self) -> crate::error::Result<&'a Commit> {
-        self.projected.finalize_commit(self.pending)?;
-        *self.principal = self.projected;
-
-        // `finalize_commit`'s returned reference borrowed `self.projected`,
-        // which the move above consumed, so it cannot be reused here. No
-        // second clone is needed to recover it: `finalize_commit` always
-        // pushes its result as the last entry of `auth.commits` immediately
-        // before returning it (`principal.rs`), so re-deriving the
-        // reference from the now-live principal yields the identical
-        // `Commit`.
-        self.principal
-            .auth
-            .commits
-            .last()
-            .ok_or(crate::error::Error::EmptyCommit)
+    /// Any refusal of the commit (`EmptyCommit`, `MissingCommit`,
+    /// `CommitMismatch`, ...); the scope is consumed and nothing changes.
+    pub async fn stage(mut self) -> crate::error::Result<StagedCommit<'a, S>> {
+        self.sync_trees().await?;
+        let Self {
+            principal,
+            pending,
+            mut projected,
+            ..
+        } = self;
+        let staged = principal.stage_projected(&mut projected, pending).await?;
+        Ok(StagedCommit {
+            principal,
+            projected,
+            staged,
+        })
     }
 
-    /// Verify a coz signature and apply it within this commit scope.
+    /// Finalize the commit scope, producing an immutable `Commit`: both
+    /// phases, [`stage`](Self::stage) then [`StagedCommit::commit`].
     ///
-    /// This combines signature verification and application in one call,
-    /// analogous to `Principal::verify_and_apply_transaction` but within
-    /// a multi-coz commit scope.
+    /// A refusal or a failed log write leaves the live principal and its
+    /// log exactly as they were.
+    ///
+    /// # Errors
+    ///
+    /// As [`stage`](Self::stage), or `Storage` if the log write fails.
+    pub async fn finalize(self) -> crate::error::Result<&'a Commit> {
+        self.stage().await?.commit().await
+    }
+
+    /// Verify a coz signature against this scope's state, applying
+    /// nothing: the coz's signer must be active in the principal or in the
+    /// state the cozies applied so far reach. Pass the result to
+    /// [`apply`](Self::apply) or, with the other cozies of its transaction,
+    /// to [`apply_tx`](Self::apply_tx).
     ///
     /// # Arguments
     ///
@@ -434,6 +543,52 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     /// * `sig` - Signature bytes
     /// * `czd` - Coz digest for this coz
     /// * `new_key` - New key to add (required for KeyCreate/KeyReplace)
+    ///
+    /// # Errors
+    ///
+    /// `MalformedPayload` for an unreadable pay or one with no `tmb`;
+    /// `CozReuse` for a coz this principal already included (checked before
+    /// the signer, which that coz may have retired); `UnknownKey` for an
+    /// inactive signer; as
+    /// [`verify_coz`](crate::parsed_coz::verify_coz) otherwise.
+    pub fn verify(
+        &self,
+        pay_json: &[u8],
+        sig: &[u8],
+        czd: coz::Czd,
+        new_key: Option<crate::key::Key>,
+    ) -> crate::error::Result<VerifiedCoz> {
+        let pay: coz::Pay =
+            serde_json::from_slice(pay_json).map_err(|_| crate::error::Error::MalformedPayload)?;
+        let signer_tmb = pay
+            .tmb
+            .as_ref()
+            .ok_or(crate::error::Error::MalformedPayload)?;
+        // SPEC 7.6: a coz already included is `COZ_REUSE`. Decided before the
+        // signer is resolved, since the coz may have retired its own signer
+        // (key/replace, revoke, delete), and from the coz's own bytes, never
+        // the caller's `czd`. A pay naming no usable `alg` has no digest to
+        // match and falls through to the ordinary refusals.
+        if let Some(own) = pay
+            .alg
+            .as_deref()
+            .and_then(|alg| crate::parsed_coz::compute_czd(pay_json, sig, alg))
+            && self.projected.included_czds.contains(own.as_bytes())
+        {
+            return Err(crate::error::Error::CozReuse);
+        }
+        let now = pay.now.ok_or(crate::error::Error::MalformedPayload)?;
+        let signer_key = self.resolve_signer(signer_tmb, self.arrival.commit_mode(now))?;
+        crate::parsed_coz::verify_coz(pay_json, sig, signer_key, czd, new_key)
+    }
+
+    /// Verify a coz signature and apply it within this commit scope as a
+    /// transaction of its own: [`verify`](Self::verify), then
+    /// [`apply`](Self::apply).
+    ///
+    /// # Errors
+    ///
+    /// As [`verify`](Self::verify) and [`apply`](Self::apply).
     pub fn verify_and_apply(
         &mut self,
         pay_json: &[u8],
@@ -441,45 +596,8 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         czd: coz::Czd,
         new_key: Option<crate::key::Key>,
     ) -> crate::error::Result<()> {
-        use crate::parsed_coz::verify_coz;
-
-        let pay: coz::Pay =
-            serde_json::from_slice(pay_json).map_err(|_| crate::error::Error::MalformedPayload)?;
-        let signer_tmb = pay
-            .tmb
-            .as_ref()
-            .ok_or(crate::error::Error::MalformedPayload)?;
-
-        // [pre-mutation-key-rule]: Check authorization against the snapshot
-        // of keys that were active when this commit began, not the eagerly
-        // mutated live state. Keys added during the commit are also accepted.
-        let signer_key = {
-            if self.principal.is_key_active(signer_tmb) {
-                self.principal
-                    .get_key(signer_tmb)
-                    .ok_or(crate::error::Error::UnknownKey)?
-            } else if self.projected.is_key_active(signer_tmb) {
-                // Key was added during this commit — accept it
-                self.projected
-                    .get_key(signer_tmb)
-                    .ok_or(crate::error::Error::UnknownKey)?
-            } else if self.principal.is_key_revoked(signer_tmb) {
-                return Err(crate::error::Error::KeyRevoked);
-            } else {
-                return Err(crate::error::Error::UnknownKey);
-            }
-        };
-
-        // Verify signature and parse coz
-        let vtx = verify_coz(pay_json, sig, signer_key, czd, new_key)?;
-
-        // Apply within this scope
+        let vtx = self.verify(pay_json, sig, czd, new_key)?;
         self.apply(vtx)
-    }
-
-    /// Get the principal's primary hash algorithm.
-    pub fn principal_hash_alg(&self) -> crate::state::HashAlg {
-        self.principal.hash_alg()
     }
 
     /// Check whether `tmb` is an active key in this scope's projected
@@ -507,29 +625,16 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
     }
 
     /// Check if a claimed arrow matches the expected arrow for this commit scope.
-    pub fn matches_arrow(&self, claimed_arrow: &crate::multihash::MultihashDigest) -> bool {
-        use crate::semantic_tree::derive_state_roots;
-        use crate::state::{compute_dr, derive_hash_algs, hash_sorted_concat_bytes};
-
+    pub async fn matches_arrow(
+        &mut self,
+        claimed_arrow: &crate::multihash::MultihashDigest,
+    ) -> bool {
         if self.is_empty() {
             return false;
         }
 
-        // 1. Recompute projected state roots
-        let key_refs: Vec<&crate::key::Key> = self.projected.auth.keys.values().collect();
-        let active_algs = derive_hash_algs(&key_refs);
-        let thumbprints: Vec<&coz::Thumbprint> =
-            self.projected.auth.keys.values().map(|k| &k.tmb).collect();
-
-        // Refresh DR to the current active_algs rather than trusting the
-        // cached value, which may predate a key of a new algorithm (see
-        // finalize_commit's identical refresh for the full rationale).
-        let action_refs: Vec<&crate::action::Action> = self.projected.data.actions.iter().collect();
-        let Ok(dr) = compute_dr(&action_refs, None, &active_algs) else {
-            return false;
-        };
-
-        let Ok((_kr, _ar, sr)) = derive_state_roots(&thumbprints, dr.as_ref(), &active_algs) else {
+        // 1. The projected state's SR, staged on the tip's trees
+        let Ok(sr) = self.projected_sr().await else {
             return false;
         };
 
@@ -544,21 +649,12 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         };
 
         // 3. Compute Arrow = MR(pre, sr, tmr)
-        let pre = &self.principal.pr;
-        let Ok(pre_bytes) = pre.0.arrow_component_bytes(signer_hash_alg) else {
+        let Ok(pre) = self.projected.arrow_pre() else {
             return false;
         };
-        let Ok(sr_bytes) = sr.0.arrow_component_bytes(signer_hash_alg) else {
+        let Ok(computed_digest) = arrow_digest(signer_hash_alg, &pre, sr.as_ref(), &tmr) else {
             return false;
         };
-        let Ok(tmr_bytes) = tmr.0.arrow_component_bytes(signer_hash_alg) else {
-            return false;
-        };
-
-        let computed_digest = hash_sorted_concat_bytes(
-            signer_hash_alg,
-            &[pre_bytes.as_ref(), sr_bytes.as_ref(), tmr_bytes.as_ref()],
-        );
 
         let Some(claimed_digest) = claimed_arrow.get(signer_hash_alg) else {
             return false;
@@ -567,122 +663,429 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
         claimed_digest == computed_digest.as_slice()
     }
 
-    /// Finalize the commit by generating and signing a `commit/create` coz with the `arrow` field.
+    /// Resolve `tmb` to the key authorized to sign the next coz of this scope.
     ///
-    /// This replaces `finalize_with_commit` and splits the mutation from finality.
-    /// The caller MUST have previously applied transactions via `verify_and_apply` or `apply`.
+    /// [pre-mutation-key-rule]: authorization is judged against the
+    /// projected state, which holds every earlier transaction of this commit
+    /// (SPEC 6.2, 6.4): a key a coz of this commit retired signs nothing
+    /// after it, though it signed that coz itself. The terminal
+    /// `commit/create` is a coz like any other, so it resolves here too:
+    /// there is no pre-commit snapshot to fall back on, and a key this
+    /// commit added is accepted because the projected state holds it.
     ///
-    /// # Arguments
+    /// # Errors
     ///
-    /// * `alg` - Signer algorithm string (e.g. "ES256")
-    /// * `prv_key` - Private key bytes for signing the Arrow
-    /// * `pub_key` - Public key bytes
-    /// * `tmb` - The thumbprint of the signer key
-    /// * `now` - Timestamp for the commit coz
+    /// `KeyRevoked` for a revoked key, `UnknownKey` for one not in KT
+    /// (deleted, replaced or never held); see
+    /// [`PrincipalState::active_signer`](crate::principal::PrincipalState).
+    fn resolve_signer(
+        &self,
+        tmb: &coz::Thumbprint,
+        mode: crate::embedded::Mode,
+    ) -> crate::error::Result<&crate::key::Key> {
+        self.projected.active_signer(tmb, mode)
+    }
+
+    /// Step 1 of the three-step finalize: compute the Arrow and the
+    /// `commit/create` payload for `signer`'s key, without signing and
+    /// without touching the scope. Pass [`PreparedCommit::cad`] to
+    /// [`Signer::sign`] on the caller's own executor, then hand the result to
+    /// [`finish_commit`](Self::finish_commit).
     ///
     /// # Errors
     ///
     /// - `EmptyCommit`: if no mutations exist.
-    pub fn finalize_with_arrow(
-        mut self,
-        alg: &str,
-        prv_key: &[u8],
-        pub_key: &[u8],
-        tmb: &coz::Thumbprint,
+    pub async fn prepare_commit<K: Signer + ?Sized>(
+        &mut self,
+        signer: &K,
         now: i64,
         authority: &str,
-    ) -> crate::error::Result<&'a Commit> {
+    ) -> crate::error::Result<PreparedCommit> {
         use coz::base64ct::{Base64UrlUnpadded, Encoding};
-        use serde_json::json;
-
-        use crate::parsed_coz::{ParsedCoz, VerifiedCoz};
-        use crate::state::{compute_dr, hash_alg_from_str, hash_sorted_concat_bytes};
 
         if self.is_empty() {
             return Err(crate::error::Error::EmptyCommit);
         }
 
-        let signer_hash_alg = hash_alg_from_str(alg)?;
+        // The signer is only a claim: bind it to the principal. The stored
+        // key (never the signer's own copy) supplies alg and public key.
+        let stored = self
+            .resolve_signer(signer.tmb(), crate::embedded::Mode::Both(now))?
+            .clone();
+        if signer.alg() != stored.alg() {
+            return Err(crate::error::Error::InvalidSignature);
+        }
+        let alg = stored.alg();
+        let signer_hash_alg = stored.hash_alg();
 
-        // 1. Recompute KT → AR-node → SR-node to get post-mutation SR for Arrow construction. This
-        //    reads the projected state.
-        let key_refs: Vec<&crate::key::Key> = self.projected.auth.keys.values().collect();
-        let active_algs = crate::state::derive_hash_algs(&key_refs);
-        let thumbprints: Vec<&coz::Thumbprint> =
-            self.projected.auth.keys.values().map(|k| &k.tmb).collect();
-
-        // Refresh DR to the current active_algs rather than trusting the
-        // cached value, which may predate a key of a new algorithm (see
-        // finalize_commit's identical refresh for the full rationale).
-        let action_refs: Vec<&crate::action::Action> = self.projected.data.actions.iter().collect();
-        let dr = compute_dr(&action_refs, None, &active_algs)?;
-
-        let (_kr, _ar, sr) =
-            crate::semantic_tree::derive_state_roots(&thumbprints, dr.as_ref(), &active_algs)?;
+        // 1. The post-mutation SR for Arrow construction, read from the tip's staged trees.
+        let sr = self.projected_sr().await?;
 
         // For TMR we just use compute_roots early
         let (tmr, ..) = self.pending.compute_roots(&[signer_hash_alg]);
         let tmr = tmr.ok_or(crate::error::Error::EmptyCommit)?;
 
-        // 2. Compute Arrow = MR(pre, sr, tmr)
-        // Arrow computation requires pre, sr, tmr slices
-        // pre is the principal root of the previous state!
-        let pre = &self.principal.pr;
-
-        let pre_bytes = pre.0.arrow_component_bytes(signer_hash_alg)?;
-        let sr_bytes = sr.0.arrow_component_bytes(signer_hash_alg)?;
-        let tmr_bytes = tmr.0.arrow_component_bytes(signer_hash_alg)?;
-
-        // Arrow = MR(pre, fwd, TMR)
-        let arrow_digest = hash_sorted_concat_bytes(
-            signer_hash_alg,
-            &[pre_bytes.as_ref(), sr_bytes.as_ref(), tmr_bytes.as_ref()],
-        );
-
-        // Arrow string format
+        // 2. Compute Arrow = MR(pre, sr, tmr); pre is the previous state's principal root.
+        let pre = self.projected.arrow_pre()?;
+        let arrow = arrow_digest(signer_hash_alg, &pre, sr.as_ref(), &tmr)?;
         let arrow_tagged = format!(
             "{}:{}",
             signer_hash_alg,
-            Base64UrlUnpadded::encode_string(&arrow_digest)
+            Base64UrlUnpadded::encode_string(&arrow)
         );
 
         // 3. Construct commit/create payload
         // Full typ = "{authority}/{suffix}" per SPEC §7.2.
         let commit_typ = format!("{authority}/{}", crate::parsed_coz::typ::COMMIT_CREATE);
-        let mut pay = serde_json::Map::new();
-        pay.insert("alg".to_string(), json!(alg));
-        pay.insert("arrow".to_string(), json!(arrow_tagged));
-        pay.insert("now".to_string(), json!(now));
-        pay.insert("tmb".to_string(), json!(tmb.to_b64()));
-        pay.insert("typ".to_string(), json!(commit_typ));
+        let mut fields = serde_json::Map::new();
+        fields.insert("arrow".to_string(), serde_json::Value::from(arrow_tagged));
+        let prepared = crate::draft::CozDraft::new(
+            &commit_typ,
+            now,
+            fields,
+            crate::draft::PayEncoding::Canonical,
+        )
+        .prepare(alg, stored.tmb())?;
 
-        let mut pay_obj = serde_json::Value::Object(pay);
-        // Ensure deterministic order
-        if let Some(obj) = pay_obj.as_object_mut() {
-            obj.sort_keys();
-        }
+        Ok(PreparedCommit {
+            key: stored.clone(),
+            prepared,
+        })
+    }
 
-        let pay_vec =
-            serde_json::to_vec(&pay_obj).map_err(|_| crate::error::Error::MalformedPayload)?;
-        let (sig, cad) = coz::sign_json(&pay_vec, alg, prv_key, pub_key)
-            .ok_or(crate::error::Error::MalformedPayload)?;
-        let czd = coz::czd_for_alg(&cad, &sig, alg).ok_or(crate::error::Error::MalformedPayload)?;
+    /// Step 3 of the three-step finalize: verify `sig` over the prepared pay
+    /// and commit. A signature that does not verify under the principal's
+    /// stored key for the signer (resolved in `prepare_commit`, not the
+    /// signer's own copy) (empty, malformed, wrong message, high-S) is
+    /// `InvalidSignature` before anything is staged or written; the core
+    /// never normalizes S (see [`crate::signer`]).
+    ///
+    /// # Errors
+    ///
+    /// - `InvalidSignature`: `sig` does not verify.
+    /// - As [`finalize`](Self::finalize).
+    pub async fn finish_commit(
+        mut self,
+        prepared: PreparedCommit,
+        sig: Vec<u8>,
+    ) -> crate::error::Result<&'a Commit> {
+        let PreparedCommit { key, prepared } = prepared;
+        let (pay_vec, cad) = (prepared.pay_json(), prepared.cad());
 
-        let raw = coz::CozJson {
-            pay: pay_obj.clone(),
-            sig: sig.clone(),
-        };
+        // The czd is derived from the commit's own canonical hash and the
+        // signature; `verify_coz` checks it again against the signed bytes.
+        let czd =
+            coz::czd_for_alg(cad, &sig, key.alg()).ok_or(crate::error::Error::MalformedPayload)?;
+        let arrow_vtx = crate::parsed_coz::verify_coz(pay_vec, &sig, &key, czd, None)?;
 
-        let parsed_pay: coz::Pay = serde_json::from_value(pay_obj.clone())
-            .map_err(|_| crate::error::Error::MalformedPayload)?;
-
-        let arrow_tx = ParsedCoz::from_pay(&parsed_pay, czd, signer_hash_alg, raw)?;
-        let arrow_vtx = VerifiedCoz::from_parts(arrow_tx, None);
-
-        // 4. Push commit marker and finalize
+        // Push commit marker and finalize
         self.pending
             .push_tx(crate::transaction::Transaction(vec![arrow_vtx]));
-        self.finalize()
+        self.finalize().await
+    }
+
+    /// Async convenience over prepare, sign, finish. The future is `Send`
+    /// only when `signer`'s `sign` future is (see [`crate::signer`]).
+    ///
+    /// # Errors
+    ///
+    /// - `Signer`: the backend failed.
+    /// - `InvalidSignature`: see [`finish_commit`](Self::finish_commit).
+    /// - `EmptyCommit`: if no mutations exist.
+    pub async fn finalize_with_signer<K: Signer + ?Sized>(
+        mut self,
+        signer: &K,
+        now: i64,
+        authority: &str,
+    ) -> crate::error::Result<&'a Commit> {
+        let prepared = self.prepare_commit(signer, now, authority).await?;
+        let sig = signer.sign(prepared.cad()).await?;
+        self.finish_commit(prepared, sig).await
+    }
+
+    /// [`finalize_with_signer`](Self::finalize_with_signer) for an
+    /// in-memory [`SoftwareSigner`], which never suspends. Its future is
+    /// `Send` whenever the storage is, which the generic form cannot
+    /// promise for an arbitrary signer.
+    ///
+    /// # Errors
+    ///
+    /// As [`finalize_with_signer`](Self::finalize_with_signer).
+    pub async fn finalize_with_software(
+        mut self,
+        signer: &SoftwareSigner,
+        now: i64,
+        authority: &str,
+    ) -> crate::error::Result<&'a Commit> {
+        let prepared = self.prepare_commit(signer, now, authority).await?;
+        let sig = signer.sign_now(prepared.cad())?;
+        self.finish_commit(prepared, sig).await
+    }
+
+    /// The `id` a `principal/create` applied next in this scope must carry:
+    /// the future SR, the state the scope has reached promoted to PR with no
+    /// CR (SPEC 5.1 step 3, 5.2 TX1 "ID == PG == SR"), as a tagged digest
+    /// in the principal's first active algorithm.
+    ///
+    /// # Errors
+    ///
+    /// `NoActiveKeys` if the scope holds no key; a root derivation error
+    /// otherwise.
+    pub async fn genesis_id(&mut self) -> crate::error::Result<crate::state::PrincipalGenesis> {
+        // The Principal Tree with no CR: SR alone, promoted (SPEC 3.3), so
+        // the tip's staged State Tree gives it. PR nonces would join SR in
+        // that tree, and the tip does not stage them apart from CR, so a
+        // state holding any folds its entries.
+        let pg = if self
+            .projected
+            .nonces
+            .at_level(crate::nonce::NonceLevel::Pr)
+            .is_empty()
+        {
+            self.projected_root(crate::state_trees::Component::State)
+                .await?
+                .map(PrincipalRoot)
+                .ok_or(crate::error::Error::NoActiveKeys)?
+        } else {
+            self.projected.genesis_pr()?
+        };
+        let alg = self
+            .projected
+            .active_algs()
+            .first()
+            .copied()
+            .unwrap_or_else(|| self.projected.hash_alg());
+        let bytes = pg.0.get_or_err(alg)?;
+        crate::state::PrincipalGenesis::from_digest(alg, bytes.to_vec())
+    }
+
+    /// The `id` a signer gives a `ds/create` applied now (SPEC 4.8.2): MR
+    /// over every action this principal holds, tagged
+    /// `alg:digest` like [`genesis_id`](Self::genesis_id). `None` while DT
+    /// is empty.
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if the actions cannot be folded.
+    pub async fn data_tree_id(&mut self) -> crate::error::Result<Option<String>> {
+        use coz::base64ct::{Base64UrlUnpadded, Encoding};
+
+        let algs = self.projected.active_algs();
+        self.sync_trees().await?;
+        let dt = match self.principal.tip_trees() {
+            Some(trees) => trees.multihash(crate::state_trees::Component::Data, &algs),
+            None => self.projected.data_root_of_view(&algs)?.map(|d| d.0),
+        };
+        let Some(dt) = dt else {
+            return Ok(None);
+        };
+        let alg = algs
+            .first()
+            .copied()
+            .unwrap_or_else(|| self.projected.hash_alg());
+        let bytes = dt.get_or_err(alg)?;
+        Ok(Some(format!(
+            "{alg}:{}",
+            Base64UrlUnpadded::encode_string(bytes)
+        )))
+    }
+
+    /// Sign `draft` as `signer` and apply it: the one place a scope signs a
+    /// coz. `key` is the key a `key/create` discloses, if any. Returns the
+    /// coz as stored.
+    ///
+    /// # Errors
+    ///
+    /// As [`CozDraft::sign`](crate::CozDraft::sign) and
+    /// [`verify_and_apply`](Self::verify_and_apply), e.g. `UnknownKey` when
+    /// the signer is not an active key of the scope.
+    pub async fn sign_apply<K: Signer + ?Sized>(
+        &mut self,
+        draft: &crate::draft::CozDraft,
+        signer: &K,
+        key: Option<crate::key::Key>,
+    ) -> crate::error::Result<crate::replay::StoredCoz> {
+        let stored = draft.sign(signer).await?;
+        self.verify_and_apply(stored.pay_json(), stored.sig(), stored.czd().clone(), key)?;
+        Ok(stored)
+    }
+
+    /// Sign with `signer` (the genesis key) and apply the `key/create` of the
+    /// genesis key, then of each of `others` in order (SPEC 5.1 steps 1-2,
+    /// 5.2, 5.3, 7.7 Example 1). A genesis commit carries these before its
+    /// `principal/create`. Returns each as a wire coz.
+    ///
+    /// # Errors
+    ///
+    /// `UnknownKey` when the genesis key is already created or `signer` is
+    /// not the genesis key; `Signer` if signing fails; otherwise as
+    /// [`sign_apply`](Self::sign_apply), e.g. `DuplicateKey` when a key
+    /// repeats.
+    pub async fn create_genesis_keys<K: Signer + ?Sized>(
+        &mut self,
+        signer: &K,
+        others: &[crate::key::Key],
+        now: i64,
+        authority: &str,
+    ) -> crate::error::Result<Vec<crate::replay::RawCoz>> {
+        let typ = format!("{authority}/{}", crate::parsed_coz::typ::KEY_CREATE);
+        let genesis = self
+            .projected
+            .auth
+            .keys
+            .get(self.projected.genesis_key())
+            .filter(|_| !self.projected.genesis.keys_created())
+            .cloned()
+            .ok_or(crate::error::Error::UnknownKey)?;
+        let mut cozies = Vec::with_capacity(others.len() + 1);
+        for key in std::iter::once(genesis).chain(others.iter().cloned()) {
+            let mut fields = serde_json::Map::new();
+            fields.insert(
+                "id".to_string(),
+                serde_json::Value::from(key.tmb().to_b64()),
+            );
+            let draft = crate::draft::CozDraft::new(
+                &typ,
+                now,
+                fields,
+                crate::draft::PayEncoding::Canonical,
+            );
+            let stored = self.sign_apply(&draft, signer, Some(key)).await?;
+            cozies.push(crate::replay::raw_coz(&stored)?);
+        }
+        Ok(cozies)
+    }
+
+    /// Sign with `signer` and apply the `principal/create` that closes a
+    /// genesis (SPEC 5.1 step 3): its `id` is
+    /// [`genesis_id`](Self::genesis_id), the PG-to-be, so apply it after
+    /// the genesis key/creates. Returns it as a wire coz.
+    ///
+    /// # Errors
+    ///
+    /// As [`genesis_id`](Self::genesis_id) and
+    /// [`sign_apply`](Self::sign_apply).
+    pub async fn create_principal<K: Signer + ?Sized>(
+        &mut self,
+        signer: &K,
+        now: i64,
+        authority: &str,
+    ) -> crate::error::Result<crate::replay::RawCoz> {
+        let id = self.genesis_id().await?;
+        let mut fields = serde_json::Map::new();
+        fields.insert("id".to_string(), serde_json::Value::from(id.to_string()));
+        let draft = crate::draft::CozDraft::new(
+            &format!("{authority}/{}", crate::parsed_coz::typ::PRINCIPAL_CREATE),
+            now,
+            fields,
+            crate::draft::PayEncoding::Canonical,
+        );
+        let stored = self.sign_apply(&draft, signer, None).await?;
+        crate::replay::raw_coz(&stored)
+    }
+}
+
+/// The dates a genesis commit is signed at: its transactions and its
+/// closing `commit/create`. One `now` for both is the usual case
+/// (`From<i64>`); a caller whose key must already be known when the commit
+/// is dated passes the transactions earlier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GenesisDates {
+    /// `now` of the `key/create`s and the `principal/create`.
+    pub txs: i64,
+    /// `now` of the `commit/create`.
+    pub commit: i64,
+}
+
+impl From<i64> for GenesisDates {
+    fn from(now: i64) -> Self {
+        Self {
+            txs: now,
+            commit: now,
+        }
+    }
+}
+
+/// Output of [`CommitScope::prepare_commit`]: the unsigned `commit/create`
+/// payload awaiting a signature over [`cad`](Self::cad).
+#[derive(Debug)]
+pub struct PreparedCommit {
+    key: crate::key::Key,
+    prepared: crate::draft::PreparedCoz,
+}
+
+impl PreparedCommit {
+    /// The canonical hash of the commit pay: the message to sign.
+    pub fn cad(&self) -> &coz::Cad {
+        self.prepared.cad()
+    }
+
+    /// The `commit/create` pay the signature covers, for a signer that
+    /// carries the coz itself (the wire form is this pay and its `sig`).
+    pub fn pay(&self) -> &serde_json::Value {
+        self.prepared.pay()
+    }
+}
+
+// Compile-time proof that the commit path's futures are `Send` for every
+// storage: `eml::Storage: Send + Sync` and its futures are `Send`, so a
+// multi-threaded runtime can drive a commit over any backend, the durable
+// one included. A regression (a `!Send` value held across an await) fails
+// the build here rather than at a distant server route.
+const _: () = {
+    fn assert_send<T: Send>(_: &T) {}
+    #[allow(dead_code)]
+    fn commit_path_is_send<S: eml::Storage>(
+        scope: CommitScope<'_, S>,
+        principal: &mut crate::principal::Principal<S>,
+        signer: &SoftwareSigner,
+        bundle: &crate::replay::Bundle,
+    ) {
+        assert_send(&scope.finalize_with_software(signer, 0, ""));
+        assert_send(&crate::replay::replay_bundle(principal, bundle));
+    }
+};
+
+// ============================================================================
+// StagedCommit
+// ============================================================================
+
+/// A commit verified and computed, with nothing written: phase one of the
+/// two-phase commit ([`CommitScope::stage`]).
+///
+/// It holds the principal's state as the commit leaves it and the one log
+/// write that makes the commit durable. [`Self::commit`] performs that
+/// write and adopts the state; dropping it aborts with the principal and
+/// its log unchanged. Holding the principal by `&mut` between the two
+/// phases is what keeps the staged write valid: nothing else can mutate
+/// the log in between.
+#[must_use = "a StagedCommit writes nothing until .commit() is awaited"]
+pub struct StagedCommit<'a, S: eml::Storage = eml::MemoryStorage> {
+    principal: &'a mut crate::principal::Principal<S>,
+    projected: crate::principal::PrincipalState,
+    /// `None` when the log already holds this commit's leaf (replay over a
+    /// durable log): committing then only adopts the state.
+    staged: Option<polydigest::Staged<S>>,
+}
+
+impl<'a, S: eml::Storage> StagedCommit<'a, S> {
+    /// The principal's state once this commit is committed: its roots
+    /// (`pr`, `sr`, `cr`, `auth_root`, `pg`) and its last commit, the one
+    /// staged here.
+    pub fn state(&self) -> &crate::principal::PrincipalState {
+        &self.projected
+    }
+
+    /// Phase two: write the staged log append in one atomic
+    /// `Storage::apply`, then adopt the staged state with no `.await`
+    /// between, so a dropped future either wrote nothing or has adopted.
+    ///
+    /// # Errors
+    ///
+    /// `Storage` if the write fails; the principal and its log are then
+    /// unchanged.
+    pub async fn commit(self) -> crate::error::Result<&'a Commit> {
+        self.principal.adopt(self.projected, self.staged).await
     }
 }
 
@@ -692,7 +1095,6 @@ impl<'a, S: eml::Storage> CommitScope<'a, S> {
 
 #[cfg(test)]
 mod tests {
-    use coz::base64ct::Encoding;
     use coz::{Czd, PayBuilder, Thumbprint};
     use serde_json::json;
 
@@ -729,10 +1131,8 @@ mod tests {
         }
 
         let czd = Czd::from_bytes(vec![czd_byte; 32]);
-        let raw = coz::CozJson {
-            pay: serde_json::to_value(&pay).unwrap(),
-            sig: vec![0; 64],
-        };
+        let raw = crate::parsed_coz::SignedCoz::new(&serde_json::to_vec(&pay).unwrap(), &[0; 64])
+            .unwrap();
         let cz = ParsedCoz::from_pay(&pay, czd, HashAlg::Sha256, raw).unwrap();
         VerifiedCoz::from_transaction_unsafe(cz, None)
     }
@@ -741,88 +1141,9 @@ mod tests {
     // PendingCommit Tests
     // ========================================================================
 
-    #[test]
-    fn pending_commit_empty_state() {
-        let pending = PendingCommit::new();
-        assert!(pending.is_empty());
-        assert_eq!(pending.len(), 0);
-        assert!(pending.compute_tr(&[coz::HashAlg::Sha256]).is_none());
-    }
-
-    #[test]
-    fn pending_commit_push_adds_transactions() {
-        let mut pending = PendingCommit::new();
-
-        // Push cozies
-        let tx1 = make_test_tx(false, 0x01);
-        pending.push_tx(crate::transaction::Transaction(vec![tx1]));
-        assert_eq!(pending.len(), 1);
-
-        let tx2 = make_test_tx(true, 0x02);
-        pending.push_tx(crate::transaction::Transaction(vec![tx2]));
-        assert_eq!(pending.len(), 2);
-    }
-
-    #[test]
-    fn pending_commit_compute_tr_returns_merkle_root() {
-        let mut pending = PendingCommit::new();
-        let tx1 = make_test_tx(false, 0x01);
-        pending.push_tx(crate::transaction::Transaction(vec![tx1]));
-        let tx2 = make_test_tx(true, 0x02);
-        pending.push_tx(crate::transaction::Transaction(vec![tx2]));
-
-        let tr = pending.compute_tr(&[coz::HashAlg::Sha256]);
-        assert!(tr.is_some());
-        // Commit ID should be 32 bytes (SHA256)
-        assert_eq!(
-            tr.clone().unwrap().0.get(HashAlg::Sha256).unwrap().len(),
-            32
-        );
-    }
-
-    #[test]
-    fn pending_commit_finalize_rejects_finalizer_only() {
-        // A commit whose only content is its own commit/create finalizer
-        // (no mutation cozies at all) must be rejected -- ruling D1
-        // (GitHub issue #74): ambiguity between "reject" and "document as
-        // intentional no-op" resolves in favor of reject, aligning with
-        // [commit-one-or-more]'s evident intent.
-        let mut pending = PendingCommit::new();
-        let cz = make_test_tx(true, 0x01);
-        pending.push_tx(crate::transaction::Transaction(vec![cz]));
-
-        let auth_root =
-            AuthRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xAA; 32]).unwrap());
-        let sr = StateRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xCC; 32]).unwrap());
-        let pr =
-            PrincipalRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xBB; 32]).unwrap());
-
-        let commit = pending.finalize(auth_root, sr, pr, &[coz::HashAlg::Sha256]);
-        assert!(
-            matches!(commit, Err(crate::error::Error::EmptyCommit)),
-            "a finalizer-only commit (no mutation cozies) must be rejected as empty, got \
-             {commit:?}"
-        );
-    }
-
-    #[test]
-    fn pending_commit_is_empty_vs_is_finalizer_only() {
-        // is_empty() keeps its ordinary collection meaning (len() == 0):
-        // a one-cozy pending commit is not empty. is_finalizer_only()
-        // is the distinct, honestly-named predicate for "no mutation
-        // substance" -- true here because the only cozy present is the
-        // finalizer.
-        let mut pending = PendingCommit::new();
-        let cz = make_test_tx(true, 0x01);
-        pending.push_tx(crate::transaction::Transaction(vec![cz]));
-
-        assert!(!pending.is_empty(), "one cozy is present: len() == 1");
-        assert!(
-            pending.is_finalizer_only(),
-            "the only cozy present is a finalizer, not a mutation"
-        );
-    }
-
+    /// Backs SPEC 4.6: a commit with no `commit/create` finalizer is rejected as `MissingCommit`.
+    // Why a unit test: the signed path always appends the finalizer, so only a
+    // hand-built `PendingCommit` of unsigned cozies can reach the refusal.
     #[test]
     fn pending_commit_finalize_fails_without_finalizer_marker() {
         // Finalizer must be present to distinguish the commit transaction
@@ -836,675 +1157,51 @@ mod tests {
         let pr =
             PrincipalRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xBB; 32]).unwrap());
 
-        let result = pending.finalize(auth_root, sr, pr, &[coz::HashAlg::Sha256]);
+        let result = pending.finalize(
+            Some(auth_root),
+            Some(sr),
+            pr,
+            Default::default(),
+            &[coz::HashAlg::Sha256],
+        );
         assert!(
             matches!(result, Err(crate::error::Error::MissingCommit)),
             "finalize should fail without finalizer marker"
         );
     }
 
+    /// Empty components are omitted (SPEC 3.7 step 1), so an arrow of two
+    /// components is `(pre, fwd)` or `(pre, TMR)`; both hash `pre` first.
+    /// `arrow_digest` always takes a TMR (a commit with no mutation is
+    /// `EmptyCommit`), so the shape it builds when `fwd` is absent is
+    /// `(pre, TMR)`; the verifier recomputes the TMR it checks against, so
+    /// the one digest cannot be read as the other shape.
+    // Why a unit test: `arrow_digest` is private, and its output is pinned
+    // against a hand-computed hash that no public signed path exposes
+    // component by component.
     #[test]
-    fn pending_commit_finalize_fails_when_empty() {
-        let pending = PendingCommit::new();
-
-        let auth_root =
-            AuthRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xAA; 32]).unwrap());
-        let sr = StateRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xCC; 32]).unwrap());
-        let pr =
-            PrincipalRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xBB; 32]).unwrap());
-
-        let result = pending.finalize(auth_root, sr, pr, &[coz::HashAlg::Sha256]);
-        assert!(result.is_err(), "should fail when empty");
-    }
-
-    #[test]
-    fn pending_commit_into_transactions_returns_accumulated() {
-        let mut pending = PendingCommit::new();
-        pending.push_tx(crate::transaction::Transaction(vec![make_test_tx(
-            false, 0x01,
-        )]));
-        pending.push_tx(crate::transaction::Transaction(vec![make_test_tx(
-            true, 0x02,
-        )]));
-
-        let cozies = pending.into_transactions();
-        assert_eq!(cozies.len(), 2);
-    }
-
-    // ========================================================================
-    // Commit Tests
-    // ========================================================================
-
-    #[test]
-    fn commit_accessors_return_correct_values() {
-        // Needs a mutation cozy ahead of the finalizer: a finalizer-only
-        // PendingCommit is rejected by finalize() (see
-        // pending_commit_finalize_rejects_finalizer_only), so this
-        // accessor test -- which only cares about Commit's getters --
-        // must use a normal (mutation + finalizer) shape to reach them.
-        let mut pending = PendingCommit::new();
-        pending.push_tx(crate::transaction::Transaction(vec![make_test_tx(
-            false, 0x01,
-        )]));
-        pending.push_tx(crate::transaction::Transaction(vec![make_test_tx(
-            true, 0x02,
-        )]));
-
-        let auth_root =
-            AuthRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xAA; 32]).unwrap());
-        let sr = StateRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xCC; 32]).unwrap());
-        let pr =
-            PrincipalRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xBB; 32]).unwrap());
-
-        let commit = pending
-            .finalize(
-                auth_root.clone(),
-                sr.clone(),
-                pr.clone(),
-                &[coz::HashAlg::Sha256],
-            )
-            .unwrap();
-
-        // Test all accessors
-        assert_eq!(commit.iter_all_cozies().count(), 2);
-        assert!(!commit.is_empty());
-        assert_eq!(commit.len(), 2);
-        assert_eq!(commit.auth_root(), &auth_root);
-        assert_eq!(commit.sr(), &sr);
-        assert_eq!(commit.pr(), &pr);
-        assert_eq!(commit.tr().0.get(HashAlg::Sha256).unwrap().len(), 32);
-    }
-
-    #[test]
-    fn commit_multi_transaction_computes_correct_tr() {
-        let mut pending = PendingCommit::new();
-        pending.push_tx(crate::transaction::Transaction(vec![make_test_tx(
-            false, 0x01,
-        )]));
-        pending.push_tx(crate::transaction::Transaction(vec![make_test_tx(
-            false, 0x02,
-        )]));
-        pending.push_tx(crate::transaction::Transaction(vec![make_test_tx(
-            true, 0x03,
-        )])); // finalizer
-
-        let auth_root =
-            AuthRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xAA; 32]).unwrap());
-        let sr = StateRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xCC; 32]).unwrap());
-        let pr =
-            PrincipalRoot(MultihashDigest::from_single(HashAlg::Sha256, vec![0xBB; 32]).unwrap());
-
-        let commit = pending
-            .finalize(auth_root, sr, pr, &[coz::HashAlg::Sha256])
-            .unwrap();
-        assert_eq!(commit.len(), 3);
-
-        // Commit ID should be Merkle root of all 3 coz czds
-        let cid = &commit.tr().0;
-        assert_eq!(cid.get(HashAlg::Sha256).unwrap().len(), 32);
-    }
-
-    #[test]
-    fn test_cozjson_serialization() {
-        let mut pay = json!({"typ": "test", "now": 1234});
-        pay.as_object_mut()
-            .unwrap()
-            .insert("commit".to_string(), json!("SHA-256:abc"));
-
-        // Use coz::CozJson directly to see if it drops the field!
-        let raw = coz::CozJson {
-            pay: pay.clone(),
-            sig: vec![0, 1, 2],
-        };
-
-        let out = serde_json::to_string(&raw).unwrap();
-        assert!(
-            out.contains("commit"),
-            "coz::CozJson serialization dropped 'commit'! Output: {}",
-            out
-        );
-    }
-
-    // ========================================================================
-    // matches_arrow / arrow_component_bytes multi-variant fold symmetry
-    // ========================================================================
-
-    fn fold_pool() -> test_fixtures::Pool {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("should have rs/ parent")
-            .parent()
-            .expect("should have repo root parent")
-            .join("tests")
-            .join("keys")
-            .join("pool.toml");
-        test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
-    }
-
-    fn fold_pool_key<'p>(pool: &'p test_fixtures::Pool, name: &str) -> &'p test_fixtures::PoolKey {
-        pool.get(name)
-            .unwrap_or_else(|| panic!("pool key '{}' not found", name))
-    }
-
-    fn fold_domain_key(pk: &test_fixtures::PoolKey) -> crate::key::Key {
-        let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&pk.pub_key)
-            .expect("invalid pool pub key base64");
-        let tmb = pk.compute_tmb().expect("failed to compute tmb");
-        crate::key::Key {
-            alg: pk.alg.clone(),
-            tmb,
-            pub_key: pub_bytes,
-            first_seen: 0,
-            last_used: None,
-            revocation: None,
-            tag: None,
-        }
-    }
-
-    fn fold_prv_bytes(pk: &test_fixtures::PoolKey) -> Vec<u8> {
-        let prv_b64 = pk
-            .prv
-            .as_ref()
-            .unwrap_or_else(|| panic!("pool key '{}' has no private key material", pk.name));
-        coz::base64ct::Base64UrlUnpadded::decode_vec(prv_b64).expect("invalid pool prv base64")
-    }
-
-    fn fold_signed_key_create(
-        signer: &test_fixtures::PoolKey,
-        signer_tmb_b64: &str,
-        target: &test_fixtures::PoolKey,
-        now: i64,
-    ) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-        let target_tmb_b64 = target.compute_tmb_b64().expect("target tmb b64");
-
-        let mut pay = serde_json::Map::new();
-        pay.insert("alg".to_string(), json!(signer.alg));
-        pay.insert("id".to_string(), json!(target_tmb_b64));
-        pay.insert("now".to_string(), json!(now));
-        pay.insert("tmb".to_string(), json!(signer_tmb_b64));
-        pay.insert("typ".to_string(), json!("cyphr.me/cyphr/key/create"));
-        let mut pay_obj = serde_json::Value::Object(pay);
-        pay_obj.as_object_mut().expect("object").sort_keys();
-        let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/create pay");
-
-        let prv_bytes = fold_prv_bytes(signer);
-        let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key)
-            .expect("signer pub base64");
-        let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
-            .expect("sign_json should support pool algorithm");
-        let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
-            .expect("czd_for_alg should support pool algorithm");
-        (pay_vec, sig, czd)
-    }
-
-    fn fold_signed_self_revoke(
-        signer: &test_fixtures::PoolKey,
-        signer_tmb_b64: &str,
-        now: i64,
-    ) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-        let mut pay = serde_json::Map::new();
-        pay.insert("alg".to_string(), json!(signer.alg));
-        pay.insert("now".to_string(), json!(now));
-        pay.insert("rvk".to_string(), json!(now));
-        pay.insert("tmb".to_string(), json!(signer_tmb_b64));
-        pay.insert("typ".to_string(), json!("cyphr.me/cyphr/key/revoke"));
-        let mut pay_obj = serde_json::Value::Object(pay);
-        pay_obj.as_object_mut().expect("object").sort_keys();
-        let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/revoke pay");
-
-        let prv_bytes = fold_prv_bytes(signer);
-        let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key)
-            .expect("signer pub base64");
-        let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
-            .expect("sign_json should support pool algorithm");
-        let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
-            .expect("czd_for_alg should support pool algorithm");
-        (pay_vec, sig, czd)
-    }
-
-    /// Regression test for the arrow-fold/matches_arrow symmetry fix: a
-    /// principal has 3 active algorithms (SHA-256/384/512), then the
-    /// SHA-384 signer revokes its own key in the same commit it signs.
-    /// Post-mutation SR then has only 2 variants (SHA-256, SHA-512) --
-    /// neither matching the SHA-384 signer -- forcing
-    /// `arrow_component_bytes`'s multi-variant fold branch.
-    /// `finalize_with_arrow` (construction) must succeed, and
-    /// `matches_arrow` (independent verification) must accept the
-    /// resulting arrow via the same fallback.
-    #[test]
-    fn matches_arrow_accepts_multi_variant_fold() {
-        let pool = fold_pool();
-        let genesis = fold_pool_key(&pool, "golden");
-        let diana = fold_pool_key(&pool, "diana_es384");
-        let eve = fold_pool_key(&pool, "eve_ed25519");
-
-        let genesis_tmb_b64 = genesis.compute_tmb_b64().expect("genesis tmb b64");
-        let genesis_tmb = genesis.compute_tmb().expect("genesis tmb");
-        let now = 1_700_000_000i64;
-
-        let mut principal = crate::principal::Principal::implicit(fold_domain_key(genesis))
-            .expect("genesis principal");
-        let mut scope = principal.begin_commit();
-
-        let (pay1, sig1, czd1) = fold_signed_key_create(genesis, &genesis_tmb_b64, diana, now);
-        scope
-            .verify_and_apply(&pay1, &sig1, czd1, Some(fold_domain_key(diana)))
-            .expect("diana key/create should apply");
-        let (pay2, sig2, czd2) = fold_signed_key_create(genesis, &genesis_tmb_b64, eve, now);
-        scope
-            .verify_and_apply(&pay2, &sig2, czd2, Some(fold_domain_key(eve)))
-            .expect("eve key/create should apply");
-
-        let genesis_prv = fold_prv_bytes(genesis);
-        let genesis_pub = coz::base64ct::Base64UrlUnpadded::decode_vec(&genesis.pub_key)
-            .expect("genesis pub base64");
-        scope
-            .finalize_with_arrow(
-                &genesis.alg,
-                &genesis_prv,
-                &genesis_pub,
-                &genesis_tmb,
-                now + 1,
-                "cyphr.me",
-            )
-            .expect("commit1 (key creates) should finalize");
-
-        // Clone post-commit1 state so both branches replay the identical
-        // self-revoke bytes onto byte-identical starting states, the same
-        // technique properties.rs uses to keep a/b in lockstep without
-        // re-signing (ECDSA signing is randomized per call).
-        let mut principal_b = principal.clone();
-
-        let diana_tmb_b64 = diana.compute_tmb_b64().expect("diana tmb b64");
-        let diana_tmb = diana.compute_tmb().expect("diana tmb");
-        let (pay3, sig3, czd3) = fold_signed_self_revoke(diana, &diana_tmb_b64, now + 2);
-
-        let mut scope_a = principal.begin_commit();
-        scope_a
-            .verify_and_apply(&pay3, &sig3, czd3.clone(), None)
-            .expect("diana self-revoke should apply to scope_a");
-        let mut scope_b = principal_b.begin_commit();
-        scope_b
-            .verify_and_apply(&pay3, &sig3, czd3, None)
-            .expect("diana self-revoke should apply to scope_b");
-
-        let diana_prv = fold_prv_bytes(diana);
-        let diana_pub =
-            coz::base64ct::Base64UrlUnpadded::decode_vec(&diana.pub_key).expect("diana pub base64");
-        let commit2 = scope_a
-            .finalize_with_arrow(
-                &diana.alg,
-                &diana_prv,
-                &diana_pub,
-                &diana_tmb,
-                now + 3,
-                "cyphr.me",
-            )
-            .expect("self-revoke commit should finalize via the multi-variant fold");
-        let genuine_arrow = commit2
-            .commit_tx()
-            .0
-            .last()
-            .expect("commit tx should carry at least one coz")
-            .arrow()
-            .expect("commit/create coz should carry an arrow")
-            .clone();
-
-        assert!(
-            scope_b.matches_arrow(&genuine_arrow),
-            "matches_arrow must accept a genuinely fallback-constructed (multi-variant fold) arrow"
-        );
-    }
-
-    fn fold_signed_key_replace(
-        signer: &test_fixtures::PoolKey,
-        signer_tmb_b64: &str,
-        target: &test_fixtures::PoolKey,
-        now: i64,
-    ) -> (Vec<u8>, Vec<u8>, coz::Czd) {
-        let target_tmb_b64 = target.compute_tmb_b64().expect("target tmb b64");
-
-        let mut pay = serde_json::Map::new();
-        pay.insert("alg".to_string(), json!(signer.alg));
-        pay.insert("id".to_string(), json!(target_tmb_b64));
-        pay.insert("now".to_string(), json!(now));
-        pay.insert("tmb".to_string(), json!(signer_tmb_b64));
-        pay.insert("typ".to_string(), json!("cyphr.me/cyphr/key/replace"));
-        let mut pay_obj = serde_json::Value::Object(pay);
-        pay_obj.as_object_mut().expect("object").sort_keys();
-        let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize key/replace pay");
-
-        let prv_bytes = fold_prv_bytes(signer);
-        let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&signer.pub_key)
-            .expect("signer pub base64");
-        let (sig, cad) = coz::sign_json(&pay_vec, &signer.alg, &prv_bytes, &pub_bytes)
-            .expect("sign_json should support pool algorithm");
-        let czd = coz::czd_for_alg(&cad, &sig, &signer.alg)
-            .expect("czd_for_alg should support pool algorithm");
-        (pay_vec, sig, czd)
-    }
-
-    /// Pinning test for `arrow_component_bytes`' single-variant genesis-
-    /// promotion branch -- the branch the multi-variant fold test above
-    /// never exercises. Behavior is normatively settled by SPEC.md §2.2.10
-    /// (Singleton Promotion) and docs/specs/state-tree.md's [conversion]
-    /// clause (a sole variant's raw bytes are returned for any requested
-    /// algorithm); this test pins it, it does not choose it.
-    ///
-    /// A sole-key principal (one active ES384 key => one SHA-384 variant)
-    /// does key/replace to an ES256 key (=> one SHA-256 variant), leaving
-    /// pre (state before, only SHA-384) and fwd SR (state after, only
-    /// SHA-256) with ZERO shared hash algorithms at arrow-computation time.
-    /// The fwd side has no SHA-384 variant and len==1, so genesis promotion
-    /// returns its lone SHA-256 variant for the requested SHA-384.
-    /// `finalize_with_arrow` (construction) and `matches_arrow` (independent
-    /// verification) MUST agree. This is the scenario behind forge issue #51.
-    #[test]
-    fn matches_arrow_accepts_sole_key_algorithm_change() {
-        let pool = fold_pool();
-        let old_key = fold_pool_key(&pool, "diana_es384"); // ES384 -> SHA-384
-        let new_key = fold_pool_key(&pool, "golden"); // ES256 -> SHA-256
-
-        let old_tmb_b64 = old_key.compute_tmb_b64().expect("old tmb b64");
-        let old_tmb = old_key.compute_tmb().expect("old tmb");
-        let now = 1_700_000_000i64;
-
-        // Sole-key genesis on the ES384 key.
-        let mut principal = crate::principal::Principal::implicit(fold_domain_key(old_key))
-            .expect("genesis principal");
-
-        // Sign the ES384 -> ES256 key/replace ONCE; replay the identical
-        // bytes onto a byte-identical clone so production (scope_a) and
-        // verification (scope_b) start from the same state (ECDSA signing
-        // is randomized per call).
-        let (pay, sig, czd) = fold_signed_key_replace(old_key, &old_tmb_b64, new_key, now);
-
-        let mut principal_b = principal.clone();
-
-        let mut scope_a = principal.begin_commit();
-        scope_a
-            .verify_and_apply(&pay, &sig, czd.clone(), Some(fold_domain_key(new_key)))
-            .expect("key/replace should apply to scope_a");
-        let mut scope_b = principal_b.begin_commit();
-        scope_b
-            .verify_and_apply(&pay, &sig, czd, Some(fold_domain_key(new_key)))
-            .expect("key/replace should apply to scope_b");
-
-        // The replaced (old ES384) key finalizes the commit it signed --
-        // CommitCreate skips the active-key check, so the just-removed
-        // signer may still carry the arrow (principal.rs key/replace arm).
-        let old_prv = fold_prv_bytes(old_key);
-        let old_pub =
-            coz::base64ct::Base64UrlUnpadded::decode_vec(&old_key.pub_key).expect("old pub base64");
-        let commit = scope_a
-            .finalize_with_arrow(
-                &old_key.alg,
-                &old_prv,
-                &old_pub,
-                &old_tmb,
-                now + 1,
-                "cyphr.me",
-            )
-            .expect("sole-key algorithm-change commit should finalize via genesis promotion");
-        let genuine_arrow = commit
-            .commit_tx()
-            .0
-            .last()
-            .expect("commit tx should carry at least one coz")
-            .arrow()
-            .expect("commit/create coz should carry an arrow")
-            .clone();
-
-        assert!(
-            scope_b.matches_arrow(&genuine_arrow),
-            "matches_arrow must accept a sole-key algorithm-change arrow built via genesis \
-             promotion (zero shared algorithms)"
-        );
-    }
-
-    // ========================================================================
-    // finalize() state-ordering (GitHub issue #77 and its deleted_pending
-    // sibling): a finalize_commit failure must never leave the live
-    // principal reflecting projected mutations that were never durably
-    // recorded.
-    // ========================================================================
-
-    /// Storage double that delegates to a real in-memory backend until
-    /// armed, then fails every operation. Genesis setup (and any mutation
-    /// apply, which never touches storage) succeeds normally; arming right
-    /// before `finalize`/`finalize_with_arrow` isolates the injected
-    /// failure to `finalize_commit`'s own durable-write path.
-    #[derive(Debug)]
-    struct ToggledFailureStorage {
-        inner: eml::MemoryStorage,
-        armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    }
-
-    #[derive(Debug)]
-    struct InjectedFinalizeFailure;
-
-    impl std::fmt::Display for InjectedFinalizeFailure {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "injected finalize_commit failure")
-        }
-    }
-
-    impl std::error::Error for InjectedFinalizeFailure {}
-
-    impl ToggledFailureStorage {
-        fn new() -> (Self, std::sync::Arc<std::sync::atomic::AtomicBool>) {
-            let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            (
-                Self {
-                    inner: eml::MemoryStorage::new(),
-                    armed: armed.clone(),
-                },
-                armed,
-            )
-        }
-
-        fn check(&self) -> Result<(), InjectedFinalizeFailure> {
-            if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
-                Err(InjectedFinalizeFailure)
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    impl eml::Storage for ToggledFailureStorage {
-        type Error = InjectedFinalizeFailure;
-
-        async fn store_leaf(&mut self, index: u64, data: &[u8]) -> Result<(), Self::Error> {
-            self.check()?;
-            self.inner
-                .store_leaf(index, data)
-                .await
-                .map_err(|_| InjectedFinalizeFailure)
-        }
-
-        async fn get_leaf(&self, index: u64) -> Result<Vec<u8>, Self::Error> {
-            self.check()?;
-            self.inner
-                .get_leaf(index)
-                .await
-                .map_err(|_| InjectedFinalizeFailure)
-        }
-
-        async fn len(&self) -> Result<u64, Self::Error> {
-            self.check()?;
-            self.inner.len().await.map_err(|_| InjectedFinalizeFailure)
-        }
-
-        async fn store_node(
-            &mut self,
-            alg_id: u64,
-            left: u64,
-            height: u32,
-            hash: &[u8],
-        ) -> Result<(), Self::Error> {
-            self.check()?;
-            self.inner
-                .store_node(alg_id, left, height, hash)
-                .await
-                .map_err(|_| InjectedFinalizeFailure)
-        }
-
-        async fn get_node(
-            &self,
-            alg_id: u64,
-            left: u64,
-            height: u32,
-        ) -> Result<Option<Vec<u8>>, Self::Error> {
-            self.check()?;
-            self.inner
-                .get_node(alg_id, left, height)
-                .await
-                .map_err(|_| InjectedFinalizeFailure)
-        }
-
-        async fn store_algorithm_meta(
-            &mut self,
-            alg_id: u64,
-            epochs: &[(u64, u64)],
-        ) -> Result<(), Self::Error> {
-            self.check()?;
-            self.inner
-                .store_algorithm_meta(alg_id, epochs)
-                .await
-                .map_err(|_| InjectedFinalizeFailure)
-        }
-
-        async fn load_algorithm_metas(&self) -> Result<eml::AlgorithmMetas, Self::Error> {
-            self.check()?;
-            self.inner
-                .load_algorithm_metas()
-                .await
-                .map_err(|_| InjectedFinalizeFailure)
-        }
-
-        async fn load_log_meta(&self) -> Result<Option<(u64, u8)>, Self::Error> {
-            self.check()?;
-            self.inner
-                .load_log_meta()
-                .await
-                .map_err(|_| InjectedFinalizeFailure)
-        }
-
-        async fn load_checkpoint_roots(&self) -> Result<Vec<(u64, Vec<u8>)>, Self::Error> {
-            self.check()?;
-            self.inner
-                .load_checkpoint_roots()
-                .await
-                .map_err(|_| InjectedFinalizeFailure)
-        }
-
-        async fn write_batch(
-            &mut self,
-            leaves: &[(u64, &[u8])],
-            nodes: &[(u64, u64, u32, &[u8])],
-            algorithm_metas: &[(u64, &[(u64, u64)])],
-            log_meta: Option<(u64, u8)>,
-            checkpoint_roots: &[(u64, &[u8])],
-        ) -> Result<(), Self::Error> {
-            self.check()?;
-            self.inner
-                .write_batch(leaves, nodes, algorithm_metas, log_meta, checkpoint_roots)
-                .await
-                .map_err(|_| InjectedFinalizeFailure)
-        }
-    }
-
-    /// RED-first regression test for GitHub issue #77 (and its
-    /// `deleted_pending` sibling, same seam): a `finalize_commit` failure
-    /// must never leave the live principal reflecting projected mutations
-    /// that were never durably recorded.
-    #[test]
-    fn finalize_failure_leaves_principal_unmutated() {
-        let pool = fold_pool();
-        let genesis = fold_pool_key(&pool, "golden");
-        let genesis_tmb_b64 = genesis.compute_tmb_b64().expect("genesis tmb b64");
-        let genesis_tmb = genesis.compute_tmb().expect("genesis tmb");
-        let now = 1_700_000_000i64;
-
-        let (storage, armed) = ToggledFailureStorage::new();
-        let mut principal =
-            crate::principal::Principal::implicit_with_storage(fold_domain_key(genesis), storage)
-                .expect("genesis principal");
-
-        // Snapshot observable pre-commit state to compare against after the
-        // injected failure.
-        let pr_before = principal.pr().clone();
-        assert!(
-            !principal.is_deleted(),
-            "fresh principal must not be deleted"
-        );
-        assert!(
-            !principal.deleted_pending,
-            "fresh principal must not have a pending delete"
-        );
-
-        // Sign a real principal/delete targeting the genesis PR.
-        let id_tagged = pr_before
-            .0
-            .tagged_first()
-            .expect("pr should have at least one variant")
-            .to_string();
-        let mut pay = serde_json::Map::new();
-        pay.insert("alg".to_string(), json!(genesis.alg));
-        pay.insert("id".to_string(), json!(id_tagged));
-        pay.insert("now".to_string(), json!(now));
-        pay.insert("tmb".to_string(), json!(genesis_tmb_b64));
-        pay.insert("typ".to_string(), json!("cyphr.me/cyphr/principal/delete"));
-        let mut pay_obj = serde_json::Value::Object(pay);
-        pay_obj.as_object_mut().expect("object").sort_keys();
-        let pay_vec = serde_json::to_vec(&pay_obj).expect("serialize principal/delete pay");
-
-        let prv_bytes = fold_prv_bytes(genesis);
-        let pub_bytes = coz::base64ct::Base64UrlUnpadded::decode_vec(&genesis.pub_key)
-            .expect("genesis pub base64");
-        let (sig, cad) = coz::sign_json(&pay_vec, &genesis.alg, &prv_bytes, &pub_bytes)
-            .expect("sign_json should support pool algorithm");
-        let czd = coz::czd_for_alg(&cad, &sig, &genesis.alg)
-            .expect("czd_for_alg should support pool algorithm");
-
-        let mut scope = principal.begin_commit();
-        scope
-            .verify_and_apply(&pay_vec, &sig, czd, None)
-            .expect("principal/delete should apply");
-
-        // Arm the storage failure only now: genesis setup and the mutation
-        // apply above never touch storage, so this isolates the injected
-        // failure to finalize_commit's own durable-write path.
-        armed.store(true, std::sync::atomic::Ordering::SeqCst);
-
-        let result = scope.finalize_with_arrow(
-            &genesis.alg,
-            &prv_bytes,
-            &pub_bytes,
-            &genesis_tmb,
-            now + 1,
-            "cyphr.me",
-        );
-
-        assert!(
-            result.is_err(),
-            "finalize_with_arrow must surface the injected storage failure"
-        );
+    fn a_two_component_arrow_is_not_misread() {
+        let alg = HashAlg::Sha256;
+        let root = |b: u8| MultihashDigest::from_single(alg, vec![b; 32]).expect("digest");
+        let (pre, fwd, tmr) = (root(0x30), root(0x20), root(0x10));
+        let h = |parts: &[&[u8]]| alg.hash_bytes(&parts.concat());
+        let pre_b = pre.get(alg).expect("pre").to_vec();
+        let fwd_b = fwd.get(alg).expect("fwd").to_vec();
+        let tmr_b = tmr.get(alg).expect("tmr").to_vec();
+
+        let pr = PrincipalRoot(pre);
+        let sr = StateRoot(fwd);
+        let tmr = crate::transaction_root::TransactionMutationRoot(tmr);
+
+        // No forward SR: (pre, TMR), in that order though TMR sorts first.
         assert_eq!(
-            principal.pr(),
-            &pr_before,
-            "a failed finalize must not advance the live principal's PR"
+            arrow_digest(alg, &pr, None, &tmr).expect("arrow"),
+            h(&[&pre_b, &tmr_b]),
         );
-        assert!(
-            !principal.is_deleted(),
-            "a failed finalize must not leave `deleted` set on the live principal (GitHub issue \
-             #77)"
-        );
-        assert!(
-            !principal.deleted_pending,
-            "a failed finalize must not leave `deleted_pending` set on the live principal — its \
-             own sibling of GitHub issue #77"
-        );
+        // With fwd present: (pre, fwd, TMR), though sorting would reorder.
+        let full = arrow_digest(alg, &pr, Some(&sr), &tmr).expect("arrow");
+        assert_eq!(full, h(&[&pre_b, &fwd_b, &tmr_b]));
+        // The shapes differ.
+        assert_ne!(full, h(&[&pre_b, &tmr_b]));
     }
 }

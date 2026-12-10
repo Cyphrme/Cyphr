@@ -6,55 +6,205 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
+use cyphr::PrincipalGenesis;
+use cyphr::state::TaggedDigest;
+use cyphr_net::evidence::EvidenceItem;
+use cyphr_net::wire::{Branch, ForkPatch, HeldHead, PatchBody, ServedActions, ServedCommit};
+use cyphr_storage::engine::{EngineError, Located};
 use cyphr_storage::index::types::TipState;
 use serde::{Deserialize, Serialize};
 
 use crate::envelope::Envelope;
-use crate::error::{AppError, AppJson};
-use crate::registration::RegistrationAuthority;
-use crate::sync::SyncOutcome;
+use crate::error::{AppError, AppJson, AppQuery};
+use crate::receipt::{
+    held_patch_statement, held_statement, sign_patch_envelope, sign_tip_attestation,
+};
 use crate::{AppState, receipt};
 
 // ========================================================================
 // Request types
 // ========================================================================
 
-/// Query parameters for `GET /tip`.
+/// Query parameters of the routes that name a principal by its PG.
+#[derive(Debug, Deserialize)]
+pub struct PgQuery {
+    /// Principal genesis identifier (tagged digest).
+    pub pg: PrincipalGenesis,
+}
+
+/// Query parameters for `GET /tip`: exactly one of `pg` and `pr`. They are
+/// selectors of a request, not claims a peer makes; the handler refuses a
+/// request that names neither or both.
 #[derive(Debug, Deserialize)]
 pub struct TipQuery {
-    /// Principal genesis identifier (tagged digest).
-    pub pr: String,
+    /// The principal by its genesis identifier (tagged digest), query
+    /// parameter `pg`.
+    #[serde(rename = "pg")]
+    genesis: Option<PrincipalGenesis>,
+    /// The principal that held a principal root, tagged (SPEC 13).
+    #[serde(default, deserialize_with = "labelled_root")]
+    pr: Option<TaggedDigest>,
 }
+
+/// A `pr` query value as a labelled digest: a bare or garbled one is a
+/// malformed request that shows the labelled form, never a lookup that
+/// found nothing.
+fn labelled_root<'de, D>(de: D) -> Result<Option<TaggedDigest>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(de)?
+        .map(|raw| {
+            raw.parse().map_err(|e| {
+                serde::de::Error::custom(format!(
+                    "pr is not a labelled principal root (ALG:digest): {e}"
+                ))
+            })
+        })
+        .transpose()
+}
+
+/// Query parameters for `GET /revoked`.
+#[derive(Debug, Deserialize)]
+pub struct RevokedQuery {
+    /// Comma-separated base64url thumbprints.
+    pub tmbs: String,
+}
+
+/// Response for `GET /revoked`.
+#[derive(Debug, Serialize)]
+pub struct RevokedResponse {
+    /// The self-signed revoke envelope (`{pay, sig, keys}`) of each asked
+    /// key this server holds one for; keys it holds none for are absent.
+    pub revoked: Vec<Box<serde_json::value::RawValue>>,
+}
+
+/// Request body for `POST /resync` (SPEC 15.8 item 2): a resync proof of
+/// possession and, when the asserted tip may not be held here, the line of
+/// commits from a held commit up to it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ResyncRequest {
+    /// Principal genesis identifier.
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
+    /// The `resync/create` coz, `{pay, sig}`: `pay.id` is the asserted
+    /// tip's Principal Root, signed by a key active at that tip.
+    pub coz: Box<serde_json::value::RawValue>,
+    /// The commits from a held commit up to the asserted tip, each in the
+    /// wire form of a push bundle. Optional: a tip the server holds needs
+    /// none. A line is verified as pushed commits are.
+    #[serde(default)]
+    pub line: Vec<cyphr::replay::WireBundle>,
+}
+
+/// Response for `POST /resync`.
+#[derive(Debug, Serialize)]
+pub struct ResyncResponse {
+    /// The principal's storage key.
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
+    /// The asserted tip's PR.
+    pub id: TaggedDigest,
+    /// `false` when a proof for this tip was already held.
+    pub stored: bool,
+    /// The proof made the line it asserts the principal's chain.
+    pub promoted: bool,
+}
+
+/// Query parameters for `GET /resync`.
+#[derive(Debug, Deserialize)]
+pub struct ResyncQuery {
+    /// Principal genesis identifier.
+    pub pg: PrincipalGenesis,
+}
+
+/// Response for `GET /resync`.
+#[derive(Debug, Serialize)]
+pub struct ResyncsResponse {
+    /// The resync proof (`{pay, sig}`) held for each asserted tip of the
+    /// principal.
+    pub resyncs: Vec<Box<serde_json::value::RawValue>>,
+}
+
+/// Most keys one `GET /revoked` may name.
+const MAX_REVOKED_ASKS: usize = 128;
 
 /// Query parameters for `GET /patch`.
 #[derive(Debug, Deserialize)]
 pub struct PatchQuery {
     /// Principal genesis identifier.
-    pub pr: String,
-    /// Resync anchor: a tagged content digest (Zami #140; the anchor root
-    /// is PR). Raw string here -- the `patch` handler parses it into a
+    pub pg: PrincipalGenesis,
+    /// Resync anchor: a tagged content digest (a PR, SPEC 13).
+    /// Raw string here -- the `patch` handler parses it into a
     /// [`cyphr::state::TaggedDigest`] and refuses a malformed value with the
     /// app's JSON error envelope, matching the `GET /e/{digest}` handler's
     /// precedent. Omit to resync from genesis. Sequence is never accepted
-    /// here (S3: sequence is metadata, not a trust anchor).
+    /// here (sequence is metadata, not a trust anchor).
     pub from: Option<String>,
     /// End sequence (inclusive). Omit for tip.
     pub to: Option<u64>,
 }
 
-/// Request body for `POST /push`.
-#[derive(Debug, Serialize, Deserialize)]
+/// Request body for `POST /push`: the principal and one bundle in the
+/// SPEC 4.6.2 wire form, `{principal_id, txs, keys, actions}`.
+///
+/// `txs` holds the commit's transactions, each an array of `{pay, sig}`
+/// coz objects, the commit
+/// transaction last; `keys` the public keys its key-introducing cozies
+/// name; `actions` data actions recorded before the transactions. A bundle
+/// of `actions` alone records them and forms no commit.
+#[derive(Debug, Serialize)]
 pub struct PushRequest {
     /// Principal genesis identifier.
-    pub principal_id: String,
-    /// Raw coz JSON envelopes, base64url-encoded.
-    ///
-    /// Each element is a complete `{pay, sig, key?}` coz envelope
-    /// encoded as a base64url string for JSON transport.
-    pub blobs: Vec<String>,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
+    /// The session's bearer token, for a request that cannot carry an
+    /// `Authorization` header (the Noise transport has none). A header, if
+    /// both are present, wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// The commit this bundle extends, for a bundle that extends a rival
+    /// line root the server does not hold and whose quota refused (the
+    /// `branch_limit` answer): the root and the bundle are one offer, kept
+    /// both or neither. Optional and additive; the same wire form as the
+    /// bundle, without `principal_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<cyphr::replay::WireBundle>,
+    /// The bundle.
+    #[serde(flatten)]
+    pub bundle: cyphr::replay::WireBundle,
+}
+
+/// `principal_id`, `token` and `parent` of a push body: the members that
+/// are not the bundle.
+#[derive(Deserialize)]
+struct PushHead {
+    #[serde(rename = "principal_id")]
+    pg: PrincipalGenesis,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    parent: Option<cyphr::replay::WireBundle>,
+}
+
+impl<'de> Deserialize<'de> for PushRequest {
+    /// The body is read twice, as the head and as the bundle, from its
+    /// received text: a flattened bundle would be buffered first, and a
+    /// buffered coz no longer holds the pay bytes that were sent.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let head: PushHead = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
+        let bundle = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            pg: head.pg,
+            token: head.token,
+            parent: head.parent,
+            bundle,
+        })
+    }
 }
 
 // ========================================================================
@@ -64,46 +214,64 @@ pub struct PushRequest {
 /// Response for `GET /tip`.
 #[derive(Debug, Serialize)]
 pub struct TipResponse {
-    pub principal_id: String,
-    pub pr: String,
-    pub sr: String,
-    pub ar: String,
-    /// Current Commit Root (empty string if no commit has populated the
-    /// EML log yet). `docs/specs/http-envelope.md` `[envelope-r-cr]`.
-    pub cr: String,
-    pub commit_id: String,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
+    pub pr: TaggedDigest,
+    /// `null` for a Dead principal that holds no data.
+    pub sr: Option<TaggedDigest>,
+    /// `null` for a Dead principal.
+    pub ar: Option<TaggedDigest>,
+    /// Current Commit Root; `null` if no commit has populated the EML log
+    /// yet, matching the signed statement's `roots.cr`.
+    /// `docs/specs/http-envelope.md` `[envelope-r-cr]`.
+    pub cr: Option<TaggedDigest>,
+    pub commit_id: TaggedDigest,
     pub commit_count: u64,
+    /// The principal's root at its last commit, `{size, pr}`: what a thin
+    /// client pins and `GET /proof` certificates are checked against. The
+    /// server's claim; a client that has not pinned it by other means learns
+    /// no more from it than what the server says.
+    pub root: Option<cyphr::proof::Root>,
     pub last_updated: i64,
     pub now: i64,
 }
 
-/// A single commit entry in a patch response.
+/// Response for `GET /tip` while the principal is in Error (SPEC 15.5):
+/// no single tip, but the fork point and each head (SPEC 15.7.1).
+/// The Active answer is [`TipResponse`], which has no `state`.
 #[derive(Debug, Serialize)]
-pub struct PatchEntryResponse {
-    pub commit_id: String,
-    pub sequence: u64,
-    pub pr: String,
-    /// Raw coz blobs as base64url strings.
-    pub blobs: Vec<String>,
+pub struct ErrorTipResponse {
+    /// Always `"error"`.
+    pub state: &'static str,
+    #[serde(rename = "principal_id")]
+    pub pg: PrincipalGenesis,
+    pub fork_point: cyphr::fork::ForkPoint,
+    pub heads: Vec<HeldHead>,
+    pub now: i64,
 }
 
-/// Response for `GET /patch`.
+/// Response for `GET /branches`.
 #[derive(Debug, Serialize)]
-pub struct PatchResponseBody {
-    pub principal_id: String,
-    pub entries: Vec<PatchEntryResponse>,
+pub struct BranchesResponse {
+    pub branches: Vec<cyphr_storage::engine::BranchTip>,
+}
+
+/// Response for `GET /evidence`.
+#[derive(Debug, Serialize)]
+pub struct EvidenceResponse {
+    pub items: Vec<cyphr_net::evidence::EvidenceItem>,
 }
 
 /// Response for `POST /push`.
 #[derive(Debug, Serialize)]
 pub struct PushResponse {
-    /// BLAKE3 hashes of stored blobs (hex-encoded).
+    /// BLAKE3 addresses of stored blobs, each `BLAKE3:<b64ut>`.
     pub blob_hashes: Vec<String>,
     /// The accepted commit's id -- a push client previously had no way to
     /// learn this without a follow-up `/tip` read.
-    pub commit_id: String,
-    /// The accepted commit's 0-indexed position (post-state
-    /// `commit_count - 1`).
+    pub commit_id: TaggedDigest,
+    /// The accepted commit's 0-indexed position (the
+    /// post-state commit count minus one).
     pub sequence: u64,
     /// The post-state roots, nested to mirror the same shape a signed
     /// commit receipt's `roots` claim carries (`docs/specs/receipts.md`),
@@ -116,10 +284,11 @@ pub struct PushResponse {
 /// [`crate::receipt::Roots`]'s wire shape.
 #[derive(Debug, Serialize)]
 pub struct PushRoots {
-    pub pr: String,
-    pub sr: String,
-    pub ar: String,
-    pub cr: String,
+    pub pr: TaggedDigest,
+    pub sr: Option<TaggedDigest>,
+    pub ar: Option<TaggedDigest>,
+    /// `null` for no commit root yet, as in the receipt's `roots.cr`.
+    pub cr: Option<TaggedDigest>,
 }
 
 /// Response for `POST /revoke` -- acknowledgement that a self-signed naked
@@ -130,14 +299,14 @@ pub struct PushRoots {
 #[derive(Debug, Serialize)]
 pub struct RevokeResponse {
     /// The revoked key's thumbprint, base64url -- now dead globally.
-    pub revoked_tmb: String,
+    pub revoked_tmb: coz::Thumbprint,
     /// Always true on a 2xx: the revoked key was durably recorded dead.
     pub recorded: bool,
 }
 
 /// The server's genesis key, published as a trustless HINT for offline
 /// verification (`docs/specs/server-identity.md`'s TOFU story): a client
-/// reconstructs `Genesis::Explicit` from it and re-derives the PG,
+/// reconstructs `Genesis::Disclosed` from it and re-derives the PG,
 /// trusting the hint only once that derivation matches the pinned `pg` --
 /// never on discovery's say-so alone. Nested under `genesis` so these
 /// fields are unambiguously distinct from [`IdentityResponse::Attestor`]'s
@@ -145,10 +314,11 @@ pub struct RevokeResponse {
 /// and may differ from the genesis key after a rotation.
 #[derive(Debug, Serialize)]
 pub struct GenesisKeyInfo {
-    pub alg: String,
+    #[serde(serialize_with = "cyphr_storage::index::alg_name::serialize")]
+    pub alg: coz::Alg,
     #[serde(rename = "pub")]
     pub pub_key: String,
-    pub tmb: String,
+    pub tmb: coz::Thumbprint,
     pub first_seen: i64,
 }
 
@@ -166,150 +336,529 @@ pub enum IdentityResponse {
     /// CURRENT signing key's algorithm, public key, and thumbprint (all
     /// base64url except `alg`), and the GENESIS key hint offline
     /// verification replays the chain from.
-    Attestor {
-        pg: String,
-        alg: String,
-        #[serde(rename = "pub")]
-        pub_key: String,
-        tmb: String,
-        genesis: GenesisKeyInfo,
+    Attestor(KeyedIdentity),
+    /// A read-only witness server syncing from an authority. A keyed one
+    /// also states the principal it is, as an attestor does, so a peer can
+    /// pin it.
+    Witness {
+        mode: String,
+        now: i64,
+        #[serde(flatten, skip_serializing_if = "Option::is_none")]
+        identity: Option<KeyedIdentity>,
     },
-    /// A read-only witness server syncing from an authority.
-    Witness { mode: String, now: i64 },
     /// No established, servable chain to pin: no signing key configured,
     /// or a keyed process whose principal has not been bootstrapped.
     Repository,
+}
+
+/// What a keyed server states about itself in `/server`: the principal it
+/// is, the current signing key, and the genesis key hint a peer re-derives
+/// the principal from (trusted for nothing until it does).
+#[derive(Debug, Serialize)]
+pub struct KeyedIdentity {
+    pub pg: PrincipalGenesis,
+    #[serde(serialize_with = "cyphr_storage::index::alg_name::serialize")]
+    pub alg: coz::Alg,
+    #[serde(rename = "pub")]
+    pub pub_key: String,
+    pub tmb: coz::Thumbprint,
+    pub genesis: GenesisKeyInfo,
 }
 
 // ========================================================================
 // Handlers
 // ========================================================================
 
-/// `GET /tip?pr=<PG>` — current principal state.
+/// A read of `pg`: fetch it from the configured peers first when
+/// the node is set to (`[gossip] fetch_on_read`, on for a witness).
+async fn fetch_on_read(state: &Arc<AppState>, pg: &PrincipalGenesis) {
+    crate::gossip::fetch_on_read(state, pg).await;
+}
+
+/// The principal a `/tip` request names: its `pg`, or the principal a `pr`
+/// locates (a PG, or a PR the principal held; one the node does not hold
+/// or two principals hold is not found, SPEC 13).
+async fn tip_principal(
+    state: &Arc<AppState>,
+    query: TipQuery,
+) -> Result<PrincipalGenesis, AppError> {
+    match TipSelector::try_from(query)? {
+        TipSelector::Pg(pg) => Ok(pg),
+        TipSelector::Pr(pr) => match state
+            .engine
+            .locate_principal(&pr)
+            .await
+            .map_err(AppError::engine)?
+        {
+            Located::One(pg) => Ok(pg),
+            Located::None => Err(AppError::not_found(format!("no principal named {pr}"))),
+            Located::Several => Err(AppError::engine(EngineError::Ambiguous(format!(
+                "several principals held {pr}"
+            )))),
+        },
+    }
+}
+
+/// What a `/tip` request names, once the one-of rule holds.
+enum TipSelector {
+    /// The principal by its genesis identifier.
+    Pg(PrincipalGenesis),
+    /// The principal that held this Principal Root, tagged.
+    Pr(TaggedDigest),
+}
+
+impl TryFrom<TipQuery> for TipSelector {
+    type Error = AppError;
+
+    fn try_from(query: TipQuery) -> Result<Self, AppError> {
+        match (query.genesis, query.pr) {
+            (Some(pg), None) => Ok(Self::Pg(pg)),
+            (None, Some(pr)) => Ok(Self::Pr(pr)),
+            _ => Err(AppError::bad_request(
+                "exactly one of `pg` and `pr` is required",
+            )),
+        }
+    }
+}
+
+/// `GET /tip?pg=<PG>` or `GET /tip?pr=<principal root>` — current principal state.
 #[tracing::instrument(skip(state))]
 pub async fn tip(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<TipQuery>,
+    AppQuery(query): AppQuery<TipQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    if state.config.mode == crate::config::ServerMode::Witness {
-        match crate::sync::sync_from_authority(&state, &query.pr).await {
-            SyncOutcome::Synced { applied, rejected } => {
-                tracing::debug!(
-                    principal = %query.pr,
-                    applied,
-                    rejected,
-                    "witness sync applied entries"
-                );
-            },
-            SyncOutcome::UpToDate => {},
-            SyncOutcome::Failed { reason } => {
-                tracing::warn!(principal = %query.pr, ?reason, "witness sync failed");
-            },
-        }
-    }
+    let located = tip_principal(&state, query).await?;
+    fetch_on_read(&state, &located).await;
 
     let tip = state
         .engine
-        .get_tip(&query.pr)
+        .get_tip(&located)
         .await
         .map_err(AppError::engine)?;
 
-    let t = tip.ok_or_else(|| AppError::not_found(format!("principal {} not found", query.pr)))?;
+    let t = tip.ok_or_else(|| AppError::not_found(format!("principal {located} not found")))?;
+
+    // In Error no commit is the tip (SPEC 15.5): the answer is the fork and
+    // its heads, and nothing canonical is attested.
+    //
+    // An index that cannot say is a failure to answer, never a fall back
+    // to the tip it may have corrupted.
+    if let Some(error) = state
+        .engine
+        .error_state(&located)
+        .await
+        .map_err(|e| AppError::internal(format!("fork state unreadable from the index: {e}")))?
+    {
+        return Ok(error_tip(&state, &t.pg, error).await?.into_response());
+    }
+
+    // The tip reported is the tip attested: the roots signed are those of
+    // the commit it names, whatever has landed since.
+    let coz = sign_tip_attestation(&state, &t).await?;
+    let root = proving_log(&state, &t).await?.root_at(t.commit_count);
 
     let payload = TipResponse {
-        principal_id: t.principal_id.clone(),
+        pg: t.pg.clone(),
         pr: t.pr.clone(),
         sr: t.sr.clone(),
         ar: t.ar.clone(),
         cr: t.cr.clone(),
         commit_id: t.commit_id.clone(),
         commit_count: t.commit_count,
+        root,
         last_updated: t.last_updated,
         now: crate::auth::server_now(),
     };
 
-    match sign_tip_attestation(&state, &t).await? {
-        Some(coz) => Ok(Json(Envelope::signed(payload, coz))),
-        None => Ok(Json(Envelope::unsigned(payload))),
+    match coz {
+        Some(coz) => Ok(Json(Envelope::signed(payload, coz)).into_response()),
+        None => Ok(Json(Envelope::unsigned(payload)).into_response()),
     }
 }
 
-/// Sign a tip-report attestation over an already-fetched tip state `t` --
-/// the claim set `/tip` and `/patch` both need (identity, entry/root
-/// binding, `now`), factored out so `/patch`'s envelope signing (K10) reuses
-/// exactly `/tip`'s signing path rather than a second one. Returns `Ok(None)`
-/// when the server holds no signing identity (the legacy unsigned path).
-async fn sign_tip_attestation(
+/// The `/tip` answer for a principal in Error: the engine's fork point and
+/// heads, with the attestor's `held` statement over them. A statement
+/// that cannot be signed degrades the answer to unsigned, as a tip report
+/// does.
+async fn error_tip(
+    state: &Arc<AppState>,
+    pg: &PrincipalGenesis,
+    error: cyphr_storage::engine::ErrorState,
+) -> Result<Json<Envelope<ErrorTipResponse>>, AppError> {
+    let now = crate::auth::server_now();
+    let coz = held_statement(state, pg, &error).await;
+    let payload = ErrorTipResponse {
+        state: "error",
+        pg: pg.clone(),
+        fork_point: error.fork_point,
+        heads: error
+            .heads
+            .into_iter()
+            .map(|h| HeldHead {
+                commit_id: h.commit_id,
+                sequence: h.sequence,
+                held_since: Some(h.held_since),
+            })
+            .collect(),
+        now,
+    };
+    Ok(match coz {
+        Some(coz) => Json(Envelope::signed(payload, coz)),
+        None => Json(Envelope::unsigned(payload)),
+    })
+}
+
+/// One served commit from the engine's account of it.
+fn served(
+    commit_id: &TaggedDigest,
+    sequence: u64,
+    pr: &TaggedDigest,
+    bundle: cyphr::replay::CommitWire,
+) -> ServedCommit {
+    ServedCommit {
+        commit_id: commit_id.clone(),
+        sequence,
+        pr: pr.clone(),
+        bundle,
+    }
+}
+
+/// `GET /branches?pg=<PG>` -- every branch head the store holds for the
+/// principal: its canonical tip and each retained rival, a commit that
+/// verified at its `pre` but took a position the chain already held.
+///
+/// A fork is evidence the store keeps, never a state it merges (I2): the
+/// push that produced a rival was refused (409), and `/tip` still reports
+/// the canonical chain alone. Exactly one entry is `canonical`.
+#[tracing::instrument(skip(state))]
+pub async fn branches(
+    State(state): State<Arc<AppState>>,
+    AppQuery(query): AppQuery<PgQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    fetch_on_read(&state, &query.pg).await;
+
+    let branches = state
+        .engine
+        .list_branches(&query.pg)
+        .await
+        .map_err(AppError::engine)?;
+    Ok(Json(Envelope::unsigned(BranchesResponse { branches })))
+}
+
+/// Query parameters for `GET /proof`.
+#[derive(Debug, Deserialize)]
+pub struct ProofQuery {
+    /// Principal genesis identifier.
+    pub pg: PrincipalGenesis,
+    /// The size, in commits, of the log the claim is about. Raw string,
+    /// parsed in the handler so a malformed value is refused with the app's
+    /// JSON error envelope. Asked for, never defaulted to the tip.
+    pub size: String,
+    /// `member:<index>` or `extends:<from>`.
+    pub claim: String,
+}
+
+type LogStorage = cyphr_blob_fjall::storage_fjall::FjallStorage;
+
+/// The tip of a principal that has one log to prove against: 404 for an
+/// unknown principal, 409 for one in Error (SPEC 15.5).
+async fn provable_tip(state: &Arc<AppState>, pr: &PrincipalGenesis) -> Result<TipState, AppError> {
+    fetch_on_read(state, pr).await;
+    let t = state
+        .engine
+        .get_tip(pr)
+        .await
+        .map_err(AppError::engine)?
+        .ok_or_else(|| AppError::not_found(format!("principal {pr} not found")))?;
+    if state
+        .engine
+        .error_state(pr)
+        .await
+        .map_err(|e| AppError::internal(format!("fork state unreadable from the index: {e}")))?
+        .is_some()
+    {
+        return Err(AppError::conflict(format!(
+            "principal {pr} is in Error: it has no single log to prove against"
+        )));
+    }
+    Ok(t)
+}
+
+/// The principal of `t` at its tip, over the engine's own commit log, to
+/// prove from. Read from the state the engine keeps; a principal with none
+/// (after a restart or an eviction) is replayed once and kept, so asking
+/// over and over costs one replay, not one each.
+async fn proving_log(
     state: &Arc<AppState>,
     t: &TipState,
-) -> Result<Option<coz::CozJson>, AppError> {
-    let Some(identity) = state.attestor_identity() else {
-        return Ok(None);
-    };
-
-    let derived = state
+) -> Result<cyphr_storage::engine::AtTip<LogStorage>, AppError> {
+    state
         .engine
-        .rederive_roots(&t.principal_id)
+        .at_tip(&t.pg)
         .await
-        .map_err(|e| AppError::internal(format!("attestation root re-derivation failed: {e}")))?;
-
-    if derived.pr != t.pr || derived.sr != t.sr || derived.ar != t.ar || derived.cr != t.cr {
-        return Err(AppError::internal(
-            "attestation root desynchronized with index",
-        ));
-    }
-
-    let roots = receipt::Roots {
-        pr: derived.pr,
-        sr: derived.sr,
-        ar: derived.ar,
-        cr: derived.cr,
-    };
-    let coz = receipt::tip_report(
-        identity,
-        crate::auth::server_now(),
-        t.principal_id.clone(),
-        t.commit_count - 1,
-        t.commit_id.clone(),
-        &roots,
-        t.commit_count,
-        t.last_updated,
-    )
-    .ok_or_else(|| AppError::internal("tip attestation signing unavailable"))?;
-    Ok(Some(coz))
+        .map_err(AppError::engine)?
+        .ok_or_else(|| AppError::not_found(format!("principal {} not found", t.pg)))
 }
 
-/// `GET /patch?pr=<PG>&from=<n>&to=<n>` — commit chain delta.
+/// A bound on a count in a proof request, parsed from `raw`.
+fn proof_count(what: &str, raw: &str) -> Result<u64, AppError> {
+    raw.parse()
+        .map_err(|_| AppError::bad_request(format!("{what} must be a commit count, got {raw:?}")))
+}
+
+/// What `GET /proof` is asked to certify, parsed from its `claim`.
+enum ProofClaim {
+    Member(u64),
+    Extends(u64),
+}
+
+fn parse_claim(raw: &str) -> Result<ProofClaim, AppError> {
+    let bad = || {
+        AppError::bad_request(format!(
+            "claim must be member:<index> or extends:<from>, got {raw:?}"
+        ))
+    };
+    let mut parts = raw.splitn(2, ':');
+    let (Some(kind), Some(arg)) = (parts.next(), parts.next()) else {
+        return Err(bad());
+    };
+    match kind {
+        "member" => Ok(ProofClaim::Member(arg.parse().map_err(|_| bad())?)),
+        "extends" => Ok(ProofClaim::Extends(arg.parse().map_err(|_| bad())?)),
+        _ => Err(bad()),
+    }
+}
+
+/// `GET /proof?pg=<PG>&size=<n>&claim=<claim>` -- the certificate that a claim
+/// holds of the log of the principal's first `n` commits (SPEC 4.4), whatever
+/// algorithm the commits involved were made under. `member:<i>` says the
+/// commit at position `i` is in it (the answer also carries that commit's
+/// `bundle`, which the asker needs to compute the transaction root);
+/// `extends:<from>` says it extends the log of the first `from` commits, to
+/// the head `GET /tip`'s `root` reports.
+///
+/// The payload is `{certificate}` (and `bundle` for `member:`); the asker
+/// checks it against an anchor it built itself (`cyphr::proof::verify`), and
+/// whether a pinned root is current needs a witness, which this route is not.
+/// An unknown or unparsable claim is a 400; a claim the log does not answer
+/// (an index or size past it, or a log whose last commit left no keys and no
+/// data, so its root has no state root to open) is a 422; an unreadable store
+/// is a 5xx; a principal in Error has no single log (SPEC 15.5) and is a 409.
+#[tracing::instrument(skip(state))]
+pub async fn proof(
+    State(state): State<Arc<AppState>>,
+    AppQuery(query): AppQuery<ProofQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let size = proof_count("size", &query.size)?;
+    let asked = parse_claim(&query.claim)?;
+    let t = provable_tip(&state, &query.pg).await?;
+    let log = proving_log(&state, &t).await?;
+    let held = |i: u64| {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| log.commit_at(i))
+            .ok_or_else(|| AppError::unprocessable(format!("the log holds no commit {i}")))
+    };
+    let (claim, bundle) = match asked {
+        ProofClaim::Member(index) => {
+            let bundle = cyphr::replay::CommitWire::of_commit(held(index)?)
+                .map_err(|e| AppError::internal(format!("a held commit is no commit: {e}")))?;
+            (
+                cyphr::proof::Claim::Member {
+                    index,
+                    commit: bundle.clone(),
+                },
+                Some(bundle),
+            )
+        },
+        ProofClaim::Extends(from) => {
+            let head = log.root_at(size).ok_or_else(|| {
+                AppError::unprocessable(format!("the log holds no root at size {size}"))
+            })?;
+            (
+                cyphr::proof::Claim::Extends {
+                    from,
+                    head: head.pr,
+                },
+                None,
+            )
+        },
+    };
+    let certificate = log.prove(size, &claim).await.map_err(|e| match &e {
+        cyphr::proof::ProveError::Question(_) => AppError::unprocessable(e.to_string()),
+        cyphr::proof::ProveError::Unavailable(_) => AppError::internal(e.to_string()),
+    })?;
+    let mut payload = serde_json::json!({
+        "certificate": serde_json::to_value(&certificate)
+            .map_err(|e| AppError::internal(format!("certificate not encoded: {e}")))?,
+    });
+    if let Some(bundle) = bundle {
+        payload["bundle"] = serde_json::to_value(&bundle)
+            .map_err(|e| AppError::internal(format!("bundle not encoded: {e}")))?;
+    }
+    Ok(Json(Envelope::unsigned(payload)))
+}
+
+/// `GET /evidence?pg=<PG>` -- every principal fork the store holds
+/// evidence of, each item self-describing and checkable offline.
+///
+/// An item is `{kind: "principal-fork", pg, height, pre, a, b}`: two
+/// distinct commits (`a`, `b`, each a bundle in the push wire form) that both
+/// verify against the principal's state at `pre`, the Principal Root after
+/// commit `height - 1` (`null` at height 0). One of the two is the
+/// canonical commit at `height`. A verifier replays the principal's chain
+/// to `height`, checks its root is `pre`, and replays each commit from
+/// there (`cyphr_net::evidence`); no server signature takes part, so
+/// nothing here asks to be believed (arch-evidence-is-portable).
+///
+/// Only forks of principals are served: the server keeps no peer
+/// equivocation evidence, which a client assembles from signed statements
+/// it collected itself. A principal never forked answers an empty list.
+#[tracing::instrument(skip(state))]
+pub async fn evidence(
+    State(state): State<Arc<AppState>>,
+    AppQuery(query): AppQuery<PgQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    fetch_on_read(&state, &query.pg).await;
+
+    let (principal, forks) = state
+        .engine
+        .fork_evidence(&query.pg)
+        .await
+        .map_err(AppError::engine)?;
+    let items = forks
+        .into_iter()
+        .map(|f| {
+            EvidenceItem::fork(principal.clone(), f.sequence, f.pre, f.canonical, f.rival)
+                .map(|mut item| {
+                    item.seen = Some([f.canonical_seen, f.rival_seen]);
+                    item
+                })
+                .ok_or_else(|| AppError::internal("a stored fork's pre disagrees with its height"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(Envelope::unsigned(EvidenceResponse { items })))
+}
+
+/// `GET /revoked?tmbs=<tmb>,<tmb>...`, each labelled `ALG:digest`, the naked
+/// revokes this peer holds
+/// for the named keys (SPEC 6.4).
+///
+/// A naked revoke mutates no chain, so a verifier that replays commits can
+/// never learn of one from `/patch`; it asks here, for the keys its own
+/// record holds. Each answer is the stored self-signed envelope, which the
+/// reader re-verifies (`cyphr_net::parse_naked_revoke`): the peer is a
+/// mirror of the revoke, not its authority.
+#[tracing::instrument(skip(state))]
+pub async fn revoked(
+    State(state): State<Arc<AppState>>,
+    AppQuery(query): AppQuery<RevokedQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let asked: Vec<&str> = query.tmbs.split(',').filter(|s| !s.is_empty()).collect();
+    if asked.len() > MAX_REVOKED_ASKS {
+        return Err(AppError::bad_request(format!(
+            "at most {MAX_REVOKED_ASKS} keys per request, got {}",
+            asked.len()
+        )));
+    }
+    let mut revoked = Vec::new();
+    for raw in asked {
+        let tmb = raw.parse::<cyphr::state::TaggedDigest>().map_err(|e| {
+            AppError::bad_request(format!(
+                "`{raw}` is not a labelled thumbprint (ALG:digest): {e}"
+            ))
+        })?;
+        if let Some(held) = state
+            .engine
+            .revoke_of(&coz::Thumbprint::from_bytes(tmb.as_bytes().to_vec()))
+            .await
+            .map_err(AppError::engine)?
+        {
+            revoked.push(
+                serde_json::from_slice(held.revoke.evidence())
+                    .map_err(|_| AppError::internal("a held revoke is not JSON"))?,
+            );
+        }
+    }
+    Ok(Json(Envelope::unsigned(RevokedResponse { revoked })))
+}
+
+/// `POST /resync` -- a resync proof of possession (SPEC 13, 15.8 item 2)
+/// for a tip, with the line up to it when this server may not hold it.
+///
+/// The proof is self-authenticating, signed by a key of the principal at
+/// the tip it asserts, so the route needs no session. The engine decides
+/// everything else ([`StorageEngine::submit_resync`]): where the fork
+/// rule over what it holds, the proof included, is Active on the asserted
+/// line, that line becomes the chain.
+///
+/// [`StorageEngine::submit_resync`]: cyphr_storage::engine::StorageEngine::submit_resync
+#[tracing::instrument(skip(state, request), fields(principal_id = %request.pg))]
+pub async fn resync(
+    State(state): State<Arc<AppState>>,
+    AppJson(request): AppJson<ResyncRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let proof = cyphr::resync::parse_resync(request.coz.get().as_bytes())
+        .map_err(|e| AppError::bad_request(e.to_string()))?;
+    // The edge decodes the line once, each bundle as a commit.
+    let line = request
+        .line
+        .iter()
+        .map(|b| b.decode_commit().map_err(|e| AppError::engine(e.into())))
+        .collect::<Result<Vec<_>, _>>()?;
+    let receipt = state
+        .engine
+        .submit_resync(&request.pg, &proof, &line)
+        .await
+        .map_err(AppError::engine)?;
+    let (stored, promoted) = (receipt.stored(), receipt.promoted());
+    Ok((
+        StatusCode::OK,
+        Json(Envelope::unsigned(ResyncResponse {
+            pg: receipt.pg,
+            id: receipt.id,
+            stored,
+            promoted,
+        })),
+    ))
+}
+
+/// `GET /resync?pg=<principal>` -- the resync proofs this peer holds for
+/// the principal, one per asserted tip, as the `{pay, sig}` coz each
+/// arrived in. A reader re-verifies each against the branch it holds
+/// (`cyphr::resync::ParsedResync::verify`): the peer is a mirror of the proof,
+/// not its authority.
+#[tracing::instrument(skip(state))]
+pub async fn resyncs(
+    State(state): State<Arc<AppState>>,
+    AppQuery(query): AppQuery<ResyncQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let mut resyncs = Vec::new();
+    for held in state
+        .engine
+        .resyncs(&query.pg)
+        .await
+        .map_err(AppError::engine)?
+    {
+        resyncs.push(
+            serde_json::from_slice(&held.evidence())
+                .map_err(|_| AppError::internal("a held resync proof is not JSON"))?,
+        );
+    }
+    Ok(Json(Envelope::unsigned(ResyncsResponse { resyncs })))
+}
+
+/// `GET /patch?pg=<PG>&from=<n>&to=<n>` — commit chain delta.
 #[tracing::instrument(skip(state))]
 pub async fn patch(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<PatchQuery>,
+    AppQuery(query): AppQuery<PatchQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    fetch_on_read(&state, &query.pg).await;
 
-    if state.config.mode == crate::config::ServerMode::Witness {
-        match crate::sync::sync_from_authority(&state, &query.pr).await {
-            SyncOutcome::Synced { applied, rejected } => {
-                tracing::debug!(
-                    principal = %query.pr,
-                    applied,
-                    rejected,
-                    "witness sync applied entries"
-                );
-            },
-            SyncOutcome::UpToDate => {},
-            SyncOutcome::Failed { reason } => {
-                tracing::warn!(principal = %query.pr, ?reason, "witness sync failed");
-            },
-        }
-    }
-
-    // Retyped from a bare sequence to a content digest (Zami #140; S0.1: the
-    // anchor root is PR). Parsed here, once, at the same boundary the
-    // existing `GET /e/{digest}` handler (`entity`, below) parses a digest
-    // path parameter -- a malformed anchor is refused with the app's JSON
-    // error envelope, not axum's generic query-rejection, matching that
-    // precedent exactly (parse-don't-validate, eng-frame §2).
+    // The anchor is a PR (SPEC 13), parsed once here as `GET /e/{digest}`
+    // (`entity`, below) parses its path digest: a malformed one is refused
+    // with the app's JSON error envelope, not axum's query rejection.
     let anchor: Option<cyphr::state::TaggedDigest> = match &query.from {
         Some(raw) => Some(
             raw.parse()
@@ -320,88 +869,106 @@ pub async fn patch(
 
     let response = state
         .engine
-        .get_patch(&query.pr, anchor.as_ref(), query.to)
+        .get_served_patch(&query.pg, anchor.as_ref(), query.to)
         .await
         .map_err(AppError::engine)?;
 
-    // Fetched unconditionally (not just when entries are empty, as before):
-    // the not-found check below still needs it, and the signing step after
-    // now needs it too -- one fetch serves both instead of two call sites
-    // each deciding independently whether a tip lookup is warranted.
+    // One tip fetch serves both the not-found check below and the signing
+    // step after it.
     let tip = state
         .engine
-        .get_tip(&query.pr)
+        .get_tip(&query.pg)
         .await
         .map_err(AppError::engine)?;
 
     if response.entries.is_empty() && tip.is_none() {
         return Err(AppError::not_found(format!(
             "principal {} not found",
-            query.pr
+            query.pg
         )));
     }
+
+    let from = response.from;
+    let served_end = response
+        .entries
+        .last()
+        .map(|entry| entry.commit.commit_id.clone());
 
     let entries = response
         .entries
         .into_iter()
-        .map(|entry| PatchEntryResponse {
-            commit_id: entry.commit.commit_id,
-            sequence: entry.commit.sequence,
-            pr: entry.commit.pr,
-            blobs: entry
-                .blobs
-                .iter()
-                .map(|b| Base64UrlUnpadded::encode_string(b))
-                .collect(),
+        .map(|e| {
+            served(
+                &e.commit.commit_id,
+                e.commit.sequence,
+                &e.commit.pr,
+                e.bundle,
+            )
         })
         .collect();
-
-    let payload = PatchResponseBody {
-        principal_id: response.principal_id,
-        entries,
-    };
-
-    // Signed via the same tip-attestation path `/tip` uses (K10): the
-    // envelope attests the AUTHORITY's current tip, accurate ONLY when a
-    // request is served through to that tip. A bounded `to` can stop short
-    // of the tip -- signing the current-tip attestation over a response
-    // that does not actually reach it would misdescribe what was served
-    // (flagged at this node's dispatch as the bounded-`to` attestation
-    // edge). Resolved here by refusing to sign a bounded response rather
-    // than attesting a state later than what was actually served -- the
-    // simpler of S3's two sanctioned resolutions, since re-deriving roots
-    // AT an arbitrary bounded position is a materially larger change than
-    // this node's digest-anchor surface calls for. `to=None` (every
-    // existing caller and test) is unaffected.
-    //
-    // Unlike `/tip`, a failure to sign is NOT otherwise propagated as a
-    // hard error: `/patch`'s entries are independently re-verified by every
-    // witness that applies them (`submit_commit`), so an authority whose
-    // own re-derived roots momentarily disagree with its index (the same
-    // desync guard `/tip` enforces strictly) is safer serving them
-    // unsigned than refusing to serve at all.
-    let coz = match tip {
-        Some(_) if query.to.is_some() => {
-            tracing::debug!(
-                principal = %query.pr,
-                to = ?query.to,
-                "patch response bounded by `to`; serving unsigned to avoid attesting a later \
-                 state than what was actually served"
-            );
-            None
-        },
-        Some(t) => match sign_tip_attestation(&state, &t).await {
-            Ok(coz) => coz,
-            Err(err) => {
-                tracing::warn!(
-                    principal = %query.pr,
-                    error = %err,
-                    "patch envelope signing unavailable; serving unsigned"
-                );
-                None
-            },
+    let in_error = response.fork.is_some();
+    let fork = match response.fork {
+        Some(fork) => {
+            let fork_point = fork.fork_point.clone();
+            let branches = fork
+                .into_branches()
+                .into_iter()
+                .map(|b| Branch {
+                    head: b.head,
+                    canonical: b.canonical,
+                    entries: b
+                        .entries
+                        .into_iter()
+                        .map(|e| served(&e.commit_id, e.sequence, &e.pr, e.bundle))
+                        .collect(),
+                })
+                .collect();
+            Some(ForkPatch::new(fork_point, branches).map_err(|e| {
+                AppError::internal(format!("the engine's branches are no fork: {e}"))
+            })?)
         },
         None => None,
+    };
+
+    let actions = response
+        .actions
+        .into_iter()
+        .map(|a| ServedActions { blobs: a.blobs })
+        .collect();
+
+    let payload = PatchBody {
+        pg: Some(response.pg.clone()),
+        entries,
+        actions,
+        fork,
+    };
+
+    // Signed via the same tip-attestation path `/tip` uses: the envelope
+    // attests the AUTHORITY's current tip, accurate only when the request is
+    // served through to it. A bounded `to` can stop short, so a bounded
+    // response is served unsigned rather than attesting a state later than what
+    // was served; re-deriving roots at an arbitrary bounded position is a
+    // materially larger change. Unlike `/tip`, a failure to sign is not
+    // otherwise a hard error: `/patch`'s entries are re-verified by every
+    // witness that applies them (`submit_commit`), so an authority whose
+    // re-derived roots momentarily disagree with its index is safer serving
+    // them unsigned than refusing to serve. In Error no tip exists to attest
+    // (SPEC 15.5): the statement is the held one `/tip` signs, naming the
+    // heads, and a bounded `to` is served unsigned as above.
+    let coz = match tip {
+        Some(_) if in_error => held_patch_statement(&state, &query.pg, query.to.is_some()).await,
+        Some(t) => {
+            sign_patch_envelope(
+                &state,
+                &t,
+                &query.pg,
+                query.to.is_some(),
+                served_end.as_ref(),
+                from,
+            )
+            .await
+        },
+        _ => None,
     };
 
     match coz {
@@ -412,156 +979,159 @@ pub async fn patch(
 
 /// `POST /push` — accept and validate a signed commit bundle.
 ///
-/// Authorization is the payload's own signatures (ARCHITECT RULING R7):
+/// Authorization is the payload's own signatures:
 /// no bearer token is required, including for a brand-new principal's
 /// genesis (which cannot have logged in yet). A bearer token is an
 /// OPTIONAL admission/anti-abuse knob -- if one IS presented, it must
 /// name this same principal.
 #[tracing::instrument(
-    skip(state, headers, request),
+    skip(state, headers, peer, request),
     fields(
-        principal_id = %request.principal_id,
-        blob_count = request.blobs.len()
+        principal_id = %request.pg,
+        blob_count = request.bundle.cozies().count()
     )
 )]
 pub async fn push(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<crate::transport::AuthenticatedPeer>>,
+    invite: Option<axum::Extension<crate::admission::InviteToken>>,
     AppJson(request): AppJson<PushRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
-    if request.blobs.is_empty() {
+    if request.bundle.is_empty() {
         return Err(AppError::bad_request("empty commit bundle"));
     }
 
     crate::auth::middleware::check_push_admission(
-        &headers,
-        state.identity.as_deref(),
-        &request.principal_id,
+        state.signing(),
+        // A header wins over the body's token (the Noise transport has no
+        // headers).
+        crate::auth::middleware::bearer_token(&headers).or(request.token.as_deref()),
+        &state.engine,
+        &request.pg,
         crate::auth::server_now(),
-    )?;
+        peer.as_ref().map(|p| p.0.handshake_hash.as_slice()),
+    )
+    .await?;
 
-    // Decode base64url blobs back to raw bytes.
-    let raw_blobs: Vec<Vec<u8>> = request
-        .blobs
-        .iter()
-        .enumerate()
-        .map(|(i, b)| {
-            Base64UrlUnpadded::decode_vec(b)
-                .map_err(|e| AppError::bad_request(format!("blob[{i}]: invalid base64url: {e}")))
-        })
-        .collect::<Result<_, _>>()?;
+    // Key death (SPEC §6.4) is refused by the engine at admission
+    // (`EngineError::DeadKey`), for this route and every other that submits.
 
-    let blob_refs: Vec<&[u8]> = raw_blobs.iter().map(|b| b.as_slice()).collect();
-
-    // Global key-death gate (SPEC §6.4): a naked-revoked key is refused for
-    // every capability, push included. Refuse the bundle if any signing key
-    // (`pay.tmb`) is dead. Runs before submit_commit so a dead key is an auth
-    // refusal, never a stale-predecessor 409. A blob whose shape submit_commit
-    // will itself reject (unparseable, no tmb, non-b64url tmb) is left for
-    // that authoritative validation rather than pre-judged here.
-    //
-    // INVARIANT (refusal-only): this fence consults an UNVERIFIED,
-    // client-declared `pay.tmb` -- the signature is not checked until
-    // submit_commit below. It is compliant ONLY because its outcome is pure
-    // refusal: a forged `pay.tmb` naming a dead key can at worst refuse a push
-    // the forger was making anyway. It must NEVER be extended to admit,
-    // authorize, or otherwise act on this unverified `tmb`; any such use would
-    // trust a value the client fully controls.
-    for raw in &raw_blobs {
-        let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(raw) else {
-            continue;
-        };
-        let Some(tmb_b64) = parsed["pay"]["tmb"].as_str() else {
-            continue;
-        };
-        let Ok(tmb_bytes) = Base64UrlUnpadded::decode_vec(tmb_b64) else {
-            continue;
-        };
-        let tmb = coz::Thumbprint::from_bytes(tmb_bytes);
-        if state
-            .observations
-            .is_dead(&tmb)
-            .await
-            .map_err(AppError::observation)?
-        {
-            return Err(AppError::unauthorized("push signing key was revoked"));
-        }
-    }
+    // The edge decodes the wire bundle once, and what the engine takes is
+    // the decoded kind: a commit, or data actions. A bundle that is neither
+    // (a rider, no coz, a key no coz introduces, a stated cad or czd that is
+    // not the coz's) is refused here with the engine's own answer to it.
+    let refuse = |e: cyphr::replay::BundleWireError| AppError::engine(e.into());
+    let bundle = request.bundle.decode().map_err(refuse)?;
+    let parent = match &request.parent {
+        Some(parent) if parent.is_empty() => {
+            return Err(AppError::bad_request("empty parent bundle"));
+        },
+        Some(parent) => Some(parent.decode_commit().map_err(refuse)?),
+        None => None,
+    };
 
     // Genesis auto-detection: the engine resolves genesis from stored
     // state (existing principal) or from the submitted blobs (new principal).
-    let result = state
-        .engine
-        .submit_commit(&request.principal_id, None, &blob_refs)
-        .await
-        .map_err(AppError::engine)?;
+    let result = match (&bundle, &parent) {
+        (cyphr::replay::Bundle::Actions(_), Some(_)) => {
+            return Err(AppError::bad_request(
+                "a pair offers commits: its bundle holds data actions",
+            ));
+        },
+        (cyphr::replay::Bundle::Actions(actions), None) => {
+            state
+                .engine
+                .submit_actions(&request.pg, None, actions)
+                .await
+        },
+        // A genesis has no parent; the pair path would admit a principal
+        // without spending its invite.
+        (cyphr::replay::Bundle::Commit(_), Some(_)) if invite.is_some() => {
+            return Err(AppError::bad_request(
+                "a genesis admitted by an invite has no parent bundle",
+            ));
+        },
+        (cyphr::replay::Bundle::Commit(commit), Some(parent)) => {
+            state
+                .engine
+                .submit_pair(&request.pg, None, parent, commit)
+                .await
+        },
+        // An invite admission accepted travels with the write that creates
+        // the principal, which spends it.
+        (cyphr::replay::Bundle::Commit(commit), None) => match invite {
+            Some(axum::Extension(crate::admission::InviteToken(hash))) => {
+                state
+                    .engine
+                    .submit_invited_commit(&request.pg, None, commit, &hash)
+                    .await
+            },
+            None => state.engine.submit_commit(&request.pg, None, commit).await,
+        },
+    }
+    .map_err(AppError::engine)?;
 
-    // The response attests the state that RESULTED from this accepted
-    // commit -- read back via the same post-submit tip any other client
-    // would see. A push client previously had no way to learn the
-    // accepted commit_id/sequence/roots without a follow-up /tip read.
-    let t = state
-        .engine
-        .get_tip(&request.principal_id)
-        .await
-        .map_err(AppError::engine)?
-        .ok_or_else(|| AppError::internal("accepted commit has no tip"))?;
+    let tip = result.tip();
+    let signer = state.attestor_signer();
+    let (envelope, receipt_unavailable) =
+        push_response(&result, tip, crate::auth::server_now(), signer.as_deref()).await;
+    if let Some(reason) = receipt_unavailable {
+        tracing::error!(
+            principal = %result.pg(),
+            %reason,
+            "commit is durable but its receipt could not be signed; answering unsigned"
+        );
+    }
+    Ok((StatusCode::CREATED, Json(envelope)))
+}
 
-    crate::fanout::spawn_fanout(
-        state.clone(),
-        request.principal_id.clone(),
-        request.blobs.clone(),
-    );
-
+/// Build the `201` body from data already in hand after the commit: the
+/// tip the engine computed while ingesting. Nothing here re-reads the index
+/// or re-derives roots (the ingest replay is the authority; an index that
+/// disagrees is a reindex concern, not a push response).
+async fn push_response(
+    result: &cyphr_storage::engine::Ingested,
+    tip: &cyphr_storage::engine::CommittedTip,
+    now: i64,
+    signer: Option<&dyn receipt::ReceiptSigner>,
+) -> (Envelope<PushResponse>, Option<receipt::ReceiptError>) {
     let payload = PushResponse {
-        blob_hashes: result.blob_hashes.iter().map(|h| h.to_string()).collect(),
-        commit_id: t.commit_id.clone(),
-        sequence: t.commit_count - 1,
+        blob_hashes: result.blob_hashes().iter().map(|h| h.to_string()).collect(),
+        commit_id: tip.commit_id.clone(),
+        sequence: tip.sequence,
         roots: PushRoots {
-            pr: t.pr.clone(),
-            sr: t.sr.clone(),
-            ar: t.ar.clone(),
-            cr: t.cr.clone(),
+            pr: tip.pr.clone(),
+            sr: tip.sr.clone(),
+            ar: tip.ar.clone(),
+            cr: tip.cr.clone(),
         },
     };
-
-    match state.attestor_identity() {
-        Some(identity) => {
-            let derived = state
-                .engine
-                .rederive_roots(&request.principal_id)
-                .await
-                .map_err(|e| {
-                    AppError::internal(format!("attestation root re-derivation failed: {e}"))
-                })?;
-
-            if derived.pr != t.pr || derived.sr != t.sr || derived.ar != t.ar || derived.cr != t.cr
-            {
-                return Err(AppError::internal(
-                    "attestation root desynchronized with index",
-                ));
-            }
-
-            let roots = receipt::Roots {
-                pr: derived.pr,
-                sr: derived.sr,
-                ar: derived.ar,
-                cr: derived.cr,
-            };
-            let coz = receipt::commit_receipt(
-                identity,
-                crate::auth::server_now(),
-                t.principal_id,
-                t.commit_count - 1,
-                t.commit_id,
-                &roots,
-            )
-            .ok_or_else(|| AppError::internal("commit receipt signing unavailable"))?;
-            Ok((StatusCode::CREATED, Json(Envelope::signed(payload, coz))))
-        },
-        None => Ok((StatusCode::CREATED, Json(Envelope::unsigned(payload)))),
+    let Some(signer) = signer else {
+        return (Envelope::unsigned(payload), None);
+    };
+    let roots = receipt::Roots {
+        pr: tip.pr.clone(),
+        sr: tip.sr.clone(),
+        ar: tip.ar.clone(),
+        cr: tip.cr.clone(),
+    };
+    // The commit is durable: `submit_commit` synced the record before it
+    // returned, so this signature never attests a commit a power cut can
+    // erase. A receipt that cannot be signed degrades the envelope to
+    // unsigned, it does not turn the answer into an error.
+    match receipt::commit_receipt(
+        signer,
+        now,
+        result.pg(),
+        tip.sequence,
+        &tip.commit_id,
+        &roots,
+    )
+    .await
+    {
+        Ok(coz) => (Envelope::signed(payload, coz), None),
+        Err(reason) => (Envelope::unsigned(payload), Some(reason)),
     }
 }
 
@@ -570,7 +1140,7 @@ pub async fn push(
 ///
 /// A naked revoke is an uncommitted, self-signed `key/revoke` coz: the key
 /// named by the coz's `tmb` signs its own revoke. The request body is the
-/// signed coz PLUS its disclosed public key (`{pay, sig, key}`), naming no
+/// signed coz PLUS its disclosed public key (`{pay, sig, keys}`), naming no
 /// principal. This handler verifies it replay-free against the DISCLOSED key
 /// (via [`crate::revoke::interpret`]) -- no principal load, no chain replay,
 /// and never reading the index's content -- and records the full self-signing
@@ -581,22 +1151,14 @@ pub async fn push(
 #[tracing::instrument(skip(state, envelope))]
 pub async fn revoke(
     State(state): State<Arc<AppState>>,
-    AppJson(envelope): AppJson<crate::revoke::NakedRevokeEnvelope>,
+    AppJson(envelope): AppJson<Box<serde_json::value::RawValue>>,
 ) -> Result<impl IntoResponse, AppError> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    let verified = crate::revoke::interpret(envelope.get().as_bytes())?;
 
-    let verified = crate::revoke::interpret(&envelope, state.engine.indexer()).await?;
-
-    // Store the full `{pay, sig, key}` envelope: self-contained evidence any
-    // later reader can re-verify with no index.
-    state
-        .observations
-        .record(&verified.revoked_tmb, verified.evidence)
-        .await
-        .map_err(AppError::observation)?;
+    crate::revoke::record_revoke(&state, verified.tmb(), verified.evidence()).await?;
 
     let payload = RevokeResponse {
-        revoked_tmb: Base64UrlUnpadded::encode_string(verified.revoked_tmb.as_bytes()),
+        revoked_tmb: verified.tmb().clone(),
         recorded: true,
     };
     Ok((StatusCode::OK, Json(Envelope::unsigned(payload))))
@@ -615,40 +1177,69 @@ pub async fn revoke(
 pub async fn identity(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, AppError> {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
 
+    let keyed = match state.attestor() {
+        Some((principal, identity)) => {
+            let tmb = identity
+                .alg()
+                .compute_thumbprint(identity.pub_key())
+                .ok_or_else(|| AppError::internal("signing identity thumbprint unavailable"))?;
+            let genesis_key = principal.genesis_key();
+            Some(KeyedIdentity {
+                pg: principal.pg().clone(),
+                alg: identity.alg(),
+                pub_key: Base64UrlUnpadded::encode_string(identity.pub_key()),
+                tmb,
+                genesis: GenesisKeyInfo {
+                    alg: genesis_key.signing_alg(),
+                    pub_key: Base64UrlUnpadded::encode_string(genesis_key.pub_key()),
+                    tmb: genesis_key.tmb().clone(),
+                    first_seen: genesis_key.first_seen(),
+                },
+            })
+        },
+        None => None,
+    };
+    let now = crate::auth::server_now();
+    let statement_pg = keyed.as_ref().map(|k| k.pg.clone());
     let payload = if state.config.mode == crate::config::ServerMode::Witness {
         IdentityResponse::Witness {
             mode: "witness".to_string(),
-            now: crate::auth::server_now(),
+            now,
+            identity: keyed,
         }
     } else {
-        match state.attestor() {
-            Some((principal, identity)) => {
-                let tmb = identity
-                    .alg()
-                    .compute_thumbprint(identity.pub_key())
-                    .ok_or_else(|| AppError::internal("signing identity thumbprint unavailable"))?;
-                let genesis_key = principal.genesis_key();
-                IdentityResponse::Attestor {
-                    pg: principal.pg().to_string(),
-                    alg: identity.alg().name().to_string(),
-                    pub_key: Base64UrlUnpadded::encode_string(identity.pub_key()),
-                    tmb: Base64UrlUnpadded::encode_string(tmb.as_bytes()),
-                    genesis: GenesisKeyInfo {
-                        alg: genesis_key.alg.clone(),
-                        pub_key: Base64UrlUnpadded::encode_string(&genesis_key.pub_key),
-                        tmb: Base64UrlUnpadded::encode_string(genesis_key.tmb.as_bytes()),
-                        first_seen: genesis_key.first_seen,
-                    },
-                }
-            },
+        match keyed {
+            Some(keyed) => IdentityResponse::Attestor(keyed),
             None => IdentityResponse::Repository,
         }
     };
 
-    Ok(Json(Envelope::unsigned(payload)))
+    // A keyed server, in either mode, signs the principal it is: that
+    // statement is what a peer pins from. A keyless server's answer stays
+    // unsigned, and a statement that cannot be signed degrades to the same.
+    let (Some(pg), Some(signer)) = (statement_pg, state.attestor_signer()) else {
+        return Ok(Json(Envelope::unsigned(payload)));
+    };
+    match receipt::server_report(signer.as_ref(), now, &pg).await {
+        Ok(coz) => Ok(Json(Envelope::signed(payload, coz))),
+        Err(reason) => {
+            tracing::warn!(%reason, "/server statement not signed; answering unsigned");
+            Ok(Json(Envelope::unsigned(payload)))
+        },
+    }
 }
 
 /// `GET /e/{digest}` — content-addressed entity lookup.
+///
+/// A digest may name several holders (SPEC 7.6 lets principals that share
+/// keys reuse a coz). A czd or blob-hash digest still names one blob: the
+/// store keeps a coz's unsigned `key` member only on key-introducing cozes,
+/// so every holder shares one canonical blob. A state or auth root digest
+/// can differ between holders; the first holder in canonical order is
+/// served. SR and AR are root digests, not hashes of the served bytes: a
+/// client verifies them by verifying the commit that contains them. The response is not
+/// authenticated by the server: clients verify what they fetch. The bytes are signed, so that is
+/// always possible.
 #[tracing::instrument(skip(state))]
 pub async fn entity(
     State(state): State<Arc<AppState>>,
@@ -677,271 +1268,126 @@ pub async fn entity(
 }
 
 // ========================================================================
-// Witness registration routes (SPEC §13.5.1)
+// Operability
 // ========================================================================
 
-/// Request envelope for POST /witness/register and DELETE /witness/register.
-#[derive(Debug, Deserialize)]
-pub struct WitnessRegisterEnvelope {
-    pub pay: serde_json::Value,
-    #[serde(with = "coz::b64")]
-    pub sig: Vec<u8>,
-    pub key: Option<crate::revoke::DisclosedKey>,
-}
-
-/// Parsed and cryptographically verified witness registration details.
-pub struct VerifiedWitnessRegister {
-    pub principal_id: String,
-    pub witness_id: String,
-    pub signer_tmb: String,
-    pub now: i64,
-    pub verb: String,
-    pub raw_blob: Vec<u8>,
-}
-
-/// Verify envelope structure, key thumbprint bind, and signature.
-pub fn verify_witness_register_envelope(
-    envelope: &WitnessRegisterEnvelope,
-) -> Result<VerifiedWitnessRegister, AppError> {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
-    let key = envelope
-        .key
-        .as_ref()
-        .ok_or_else(|| AppError::bad_request("witness register envelope missing disclosed key"))?;
-
-    let pay_bytes = serde_json::to_vec(&envelope.pay)
-        .map_err(|e| AppError::bad_request(format!("invalid JSON pay: {e}")))?;
-
-    let id = envelope
-        .pay
-        .get("id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::bad_request("missing id in pay"))?;
-
-    let tmb = envelope
-        .pay
-        .get("tmb")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::bad_request("missing tmb in pay"))?;
-
-    let typ = envelope
-        .pay
-        .get("typ")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::bad_request("missing typ in pay"))?;
-
-    let principal_id = envelope
-        .pay
-        .get("principal_id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::bad_request("missing principal_id in pay"))?;
-
-    let now = envelope
-        .pay
-        .get("now")
-        .and_then(|v| v.as_i64())
-        .ok_or_else(|| AppError::bad_request("missing now in pay"))?;
-
-    // Thumbprint bind verification
-    let computed_tmb = coz::compute_thumbprint_for_alg(&key.alg, &key.pub_key)
-        .ok_or_else(|| AppError::unauthorized("unsupported algorithm for key thumbprint"))?;
-
-    let computed_tmb_b64 = Base64UrlUnpadded::encode_string(computed_tmb.as_bytes());
-    if computed_tmb_b64 != tmb {
-        return Err(AppError::unauthorized("signer thumbprint mismatch"));
-    }
-
-    // Signature verification
-    let valid =
-        coz::verify_json(&pay_bytes, &envelope.sig, &key.alg, &key.pub_key).unwrap_or(false);
-    if !valid {
-        return Err(AppError::unauthorized(
-            "invalid signature on witness register envelope",
-        ));
-    }
-
-    let verb = if typ.ends_with("/witness/register/create") {
-        "create".to_string()
-    } else if typ.ends_with("/witness/register/delete") {
-        "delete".to_string()
+/// `GET /healthz` -- can this peer serve? Unauthenticated; the body names
+/// no principal, path, or error text (causes go to the log, not the wire).
+pub async fn healthz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    // A failed sync of the record leaves it refusing every write until
+    // restart, and the sentinel probe may still succeed (it is not that
+    // sync).
+    if !state.engine.durability_lost() && state.health.storage_writable().await {
+        (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
     } else {
-        return Err(AppError::bad_request(format!("invalid typ: {typ}")));
-    };
-
-    let coz_obj = serde_json::json!({
-        "pay": envelope.pay,
-        "sig": Base64UrlUnpadded::encode_string(&envelope.sig),
-        "key": {
-            "alg": key.alg,
-            "pub": Base64UrlUnpadded::encode_string(&key.pub_key),
-            "tmb": tmb,
-        }
-    });
-    let raw_blob = serde_json::to_vec(&coz_obj).unwrap_or_default();
-
-    Ok(VerifiedWitnessRegister {
-        principal_id: principal_id.to_string(),
-        witness_id: id.to_string(),
-        signer_tmb: tmb.to_string(),
-        now,
-        verb,
-        raw_blob,
-    })
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "unavailable",
+                "error": "storage unavailable",
+            })),
+        )
+    }
 }
 
-/// Parse the registration authorization context into a typed
-/// [`RegistrationAuthority`] proof: a resident principal is managed by its
-/// active keys; a not-yet-resident principal only by itself (SPEC §13.5.1:
-/// the principal signs its witness registrations). `witness_id` plays no
-/// part — a `witness_id` naming the signer's own key was never evidence
-/// that the signer may register for the principal.
-async fn check_registration_authorization(
-    state: &AppState,
-    principal_id: &str,
-    signer_tmb: &str,
-) -> Result<RegistrationAuthority, AppError> {
+/// `GET /metrics` -- Prometheus text exposition of the request, refusal,
+/// accepted-push and commit-log-behind counters.
+pub async fn metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        state.metrics.render(state.engine.log_append_failures()),
+    )
+}
+
+// ========================================================================
+// A committed push is always reported as committed
+// ========================================================================
+
+/// Claim: the push answer states an absent commit root as `null` in the
+/// payload and the signed statement alike. A pure-function test, because no
+/// ordinary push reaches a tip with no commit root. A receipt that cannot be
+/// signed degrades to an unsigned envelope, never an error; that is covered
+/// end to end in `tests/receipt_signer.rs`.
+#[cfg(test)]
+mod push_response_tests {
     use coz::base64ct::{Base64UrlUnpadded, Encoding};
+    use cyphr_storage::engine::{CommittedTip, Ingested};
 
-    // A residency lookup failure propagates: falling through to the
-    // non-resident branch on an engine fault would decide authorization
-    // against absent evidence.
-    let tip = state
-        .engine
-        .get_tip(principal_id)
-        .await
-        .map_err(AppError::engine)?;
-    if tip.is_some() {
-        let genesis = state
-            .engine
-            .resolve_genesis(principal_id, &[])
-            .await
-            .map_err(AppError::engine)?;
-        let principal = state
-            .engine
-            .load_principal(principal_id, genesis)
-            .await
-            .map_err(AppError::engine)?;
+    use super::*;
 
-        let signer_tmb_bytes = Base64UrlUnpadded::decode_vec(signer_tmb)
-            .map_err(|_| AppError::unauthorized("invalid signer thumbprint base64"))?;
-        let signer_tmb_obj = coz::Thumbprint::from_bytes(signer_tmb_bytes);
-
-        return RegistrationAuthority::active_key(&principal, &signer_tmb_obj)
-            .ok_or_else(|| AppError::unauthorized("signer key is not active for principal"));
+    fn digest(fill: u8) -> TaggedDigest {
+        format!("SHA-256:{}", Base64UrlUnpadded::encode_string(&[fill; 32]))
+            .parse()
+            .expect("labelled digest")
     }
 
-    RegistrationAuthority::self_signer(principal_id, signer_tmb)
-        .ok_or_else(|| AppError::unauthorized("unauthorized third-party witness registration"))
-}
-
-/// `POST /witness/register` — register an external witness for a principal.
-#[tracing::instrument(skip(state, envelope))]
-pub async fn witness_register_post(
-    State(state): State<Arc<AppState>>,
-    AppJson(envelope): AppJson<WitnessRegisterEnvelope>,
-) -> Result<impl IntoResponse, AppError> {
-    let verified = verify_witness_register_envelope(&envelope)?;
-    if verified.verb != "create" {
-        return Err(AppError::bad_request(
-            "invalid verb for POST witness register",
-        ));
+    fn pg(fill: u8) -> cyphr::PrincipalGenesis {
+        digest(fill).to_string().parse().expect("labelled id")
     }
 
-    let authority =
-        check_registration_authorization(&state, &verified.principal_id, &verified.signer_tmb)
-            .await?;
-
-    let (current_witnesses, _) = state.registration.get_witnesses(&verified.principal_id);
-    if current_witnesses.len() >= crate::registration::MAX_WITNESSES_PER_PRINCIPAL
-        && !current_witnesses.iter().any(|w| w == &verified.witness_id)
-    {
-        return Err(AppError::bad_request("capacity limit reached"));
+    fn identity() -> (crate::auth::ServerIdentity, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kp = coz::Alg::Ed25519.generate_keypair();
+        let path = dir.path().join("key.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "alg": kp.alg.name(),
+                "pub_key": Base64UrlUnpadded::encode_string(&kp.pub_bytes),
+                "v": 1,
+                "prv_key": Base64UrlUnpadded::encode_string(&kp.prv_bytes),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        (
+            crate::auth::ServerIdentity::load_from_path(&path).expect("load key"),
+            dir,
+        )
     }
 
-    let _ = state
-        .engine
-        .submit_commit(&verified.principal_id, None, &[&verified.raw_blob])
+    fn committed(commit_id: TaggedDigest) -> (Ingested, CommittedTip) {
+        let tip = CommittedTip {
+            sequence: 4,
+            commit_id,
+            pr: digest(1),
+            sr: Some(digest(2)),
+            ar: Some(digest(3)),
+            cr: Some(digest(4)),
+        };
+        let result = Ingested::Commit {
+            pg: pg(9),
+            blob_hashes: Vec::new(),
+            manifest_hash: cyphr_storage::blob::Blake3Hash::from_bytes([0; 32]),
+            tip: tip.clone(),
+        };
+        (result, tip)
+    }
+
+    /// The payload and the signed statement of one response
+    /// state "no commit root yet" the same way: JSON `null` (the `""`
+    /// sentinel is retired on the wire). Unit: no ordinary push reaches a tip
+    /// with no commit root.
+    #[tokio::test]
+    async fn absent_cr_is_null_in_payload_and_statement() {
+        let (identity, _dir) = identity();
+        let (result, mut tip) = committed(digest(5));
+        tip.cr = None;
+        let (env, unavailable) = push_response(
+            &result,
+            &tip,
+            1_700_000_000,
+            Some(&identity as &dyn receipt::ReceiptSigner),
+        )
         .await;
-
-    state.registration.register_witness(
-        authority,
-        &verified.principal_id,
-        &verified.witness_id,
-        verified.now,
-    )?;
-
-    let payload = serde_json::json!({
-        "principal_id": verified.principal_id,
-        "witness_id": verified.witness_id,
-        "last_updated": verified.now,
-        "now": verified.now,
-    });
-
-    let env = crate::envelope::Envelope::unsigned(payload);
-
-    Ok((StatusCode::CREATED, Json(env)))
-}
-
-/// `DELETE /witness/register` — revoke (mark inactive) a registered witness.
-#[tracing::instrument(skip(state, envelope))]
-pub async fn witness_register_delete(
-    State(state): State<Arc<AppState>>,
-    AppJson(envelope): AppJson<WitnessRegisterEnvelope>,
-) -> Result<impl IntoResponse, AppError> {
-    let verified = verify_witness_register_envelope(&envelope)?;
-    if verified.verb != "delete" {
-        return Err(AppError::bad_request(
-            "invalid verb for DELETE witness register",
-        ));
+        assert!(unavailable.is_none(), "receipt must sign: {unavailable:?}");
+        let wire = serde_json::to_value(&env).expect("envelope serializes");
+        let payload_cr = &wire["payload"]["roots"]["cr"];
+        let signed_cr = &wire["statement"]["coz"]["pay"]["roots"]["cr"];
+        assert_eq!(payload_cr, signed_cr, "wire: {wire}");
+        assert!(signed_cr.is_null(), "wire: {wire}");
     }
-
-    let authority =
-        check_registration_authorization(&state, &verified.principal_id, &verified.signer_tmb)
-            .await?;
-
-    let _ = state
-        .engine
-        .submit_commit(&verified.principal_id, None, &[&verified.raw_blob])
-        .await;
-
-    state.registration.revoke_witness(
-        authority,
-        &verified.principal_id,
-        &verified.witness_id,
-        verified.now,
-    )?;
-
-    let (active_witnesses, last_updated) = state.registration.get_witnesses(&verified.principal_id);
-
-    let payload = serde_json::json!({
-        "principal_id": verified.principal_id,
-        "witnesses": active_witnesses,
-        "last_updated": last_updated,
-    });
-
-    let env = crate::envelope::Envelope::unsigned(payload);
-
-    Ok((StatusCode::OK, Json(env)))
-}
-
-/// `GET /witness/register` — query active witnesses for a principal.
-#[tracing::instrument(skip(state, query))]
-pub async fn witness_register_get(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Query(query): axum::extract::Query<TipQuery>,
-) -> Result<impl IntoResponse, AppError> {
-    let (active_witnesses, last_updated) = state.registration.get_witnesses(&query.pr);
-    let deliveries = state.fanout.get_deliveries(&query.pr, &active_witnesses);
-
-    let payload = serde_json::json!({
-        "principal_id": query.pr,
-        "witnesses": active_witnesses,
-        "last_updated": last_updated,
-        "deliveries": deliveries,
-    });
-
-    let env = crate::envelope::Envelope::unsigned(payload);
-
-    Ok((StatusCode::OK, Json(env)))
 }

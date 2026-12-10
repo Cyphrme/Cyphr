@@ -12,26 +12,117 @@
   ],
   "commits": [
     {
+      "v": 2,
       "txs": [
+        [
+          {
+            "pay": {
+              "alg": "ES256",
+              "id": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+              "now": 1700000001,
+              "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+              "typ": "cyphr.me/cyphr/key/create"
+            },
+            "sig": "kcW7vCzIO3kxs6FNME4EUIA8gkQfsCoWhwElU2qCNjhbHlvHhWewXg-HRuLQl29sdOA7NZlxpdQvP16khkVi5g"
+          }
+        ],
+        [
+          {
+            "pay": {
+              "alg": "ES256",
+              "id": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+              "now": 1700000001,
+              "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+              "typ": "cyphr.me/cyphr/principal/create"
+            },
+            "sig": "sGOkqv2zHQwoNJtFVZfVhQahYFHV93XqXL4sSliJ_hN7zpkJXUvbL0JwpZWPmCjL4GhuN11H1SW6vtriNXiZYQ"
+          }
+        ],
+        [
+          {
+            "pay": {
+              "alg": "ES256",
+              "arrow": "SHA-256:ERmVjHBWBuujLjD-sfL6bKBCjGaFp-OcR0_WtoBXC4A",
+              "now": 1700000001,
+              "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+              "typ": "cyphr.me/cyphr/commit/create"
+            },
+            "sig": "grCnoaKqwXSAUUdEdEsr2R5bjjUo7O3lAU0HUVlK6tJCV10tpRJ6ejj-AeFjud37Mwnme4Wz1vW5kjUwAE0zkw"
+          }
+        ]
+      ],
+      "keys": [
+        {
+          "alg": "ES256",
+          "pub": "2nTOaFVm2QLxmUO_SjgyscVHBtvHEfo2rq65MvgNRjORojq39Haq9rXNxvXxwba_Xj0F5vZibJR3isBdOWbo5g",
+          "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+          "tag": "Majuscule Key (SPEC §15.1)",
+          "now": 0
+        }
+      ],
+      "commit_id": "SHA-256:QZJ_39NCQNu9VvOEfTv07ICSONtH-SASj3upJAGAJqA",
+      "ar": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+      "sr": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+      "pr": "SHA-256:itZ2x45t75AtsGU0Br1RVN7_G4i5-YQ3JBM1L-wX8_s"
+    },
+    {
+      "v": 2,
+      "txs": [
+        [
+          {
+            "pay": {
+              "alg": "ES256",
+              "id": "SHA-256:nG_Yszp_ft9667pmwCEX8yeRrIVDRqkY_ictzFCoWAg",
+              "now": 1700000003,
+              "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+              "typ": "cyphr.me/cyphr/ds/create"
+            },
+            "sig": "bwc2rQvlc8JJR-EUm2s9Yjcmv7rJJMNLTxtdxjIF2BMO2_eihSr0j3nHG8oxWu2KTrSZz22vf6UOIHmWeQ5tDA"
+          }
+        ],
+        [
+          {
+            "pay": {
+              "alg": "ES256",
+              "arrow": "SHA-256:4zqD7xCskPddAIfjWGzibNEwToyAvZoFRZanD7PaqHw",
+              "now": 1700000003,
+              "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+              "typ": "cyphr.me/cyphr/commit/create"
+            },
+            "sig": "-9agQA-wK-55hAFBZJEBU3cLlvLcihEzkhIr9C1aH_8h_EGdIU72X02NMAeRcr7AuKky0kN7osUX5b1fSnoKYQ"
+          }
+        ]
+      ],
+      "keys": [],
+      "commit_id": "SHA-256:95TYt4oRYMevgTJUcPSG8eCiZooc3flG5mtrWwVHAw4",
+      "ar": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+      "sr": "SHA-256:KdGwh8H5mHFFNBXVhload6xHrVyb7wV1MEuK0ShTKSY",
+      "pr": "SHA-256:OBTJp0mKtpZPmZGPU_8E3ruxolLYcwUqUgmHLWKVA4I"
+    },
+    {
+      "v": 2,
+      "actions": [
         {
           "pay": {
             "alg": "ES256",
-            "msg": "First action",
+            "msg": "Earliest action",
             "now": 1700000001,
             "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
             "typ": "cyphr.me/action"
           },
-          "sig": "j0j9w3u46tUUqRQZec6YgjVNmW60eFUJ9n5c7kT6tOBn8JAEz_dDrUPcy9wMVFjVk6Q0h1X2-AlTbi_fjXdSEg"
+          "sig": "gzadjlDpQWFUN6jwYIuKFzchKUcT_mLjTwl8ONboE1JAHFDopQZnoILdmsjK6yGxw98yjwu4Pi_NFoaHRDCMRQ"
         }
       ],
+      "txs": [],
       "keys": [],
       "commit_id": "",
-      "ar": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
-      "sr": "BUOEfMJrz2wdeGqyz46jf5VF1U2QrouFdbcV3bgj_So",
-      "pr": "BUOEfMJrz2wdeGqyz46jf5VF1U2QrouFdbcV3bgj_So"
+      "ar": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+      "sr": "SHA-256:KdGwh8H5mHFFNBXVhload6xHrVyb7wV1MEuK0ShTKSY",
+      "pr": "SHA-256:OBTJp0mKtpZPmZGPU_8E3ruxolLYcwUqUgmHLWKVA4I"
     },
     {
-      "txs": [
+      "v": 2,
+      "actions": [
         {
           "pay": {
             "alg": "ES256",
@@ -43,26 +134,52 @@
           "sig": "V5VeFZOWuB7OTu8dJgPUATygSdyowSqS69KvWdY2RDxJzNi_k3EA_Fk3Y9KVGYYq37iQALjXnZJDhnkW8erxSQ"
         }
       ],
+      "txs": [],
       "keys": [],
       "commit_id": "",
-      "ar": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
-      "sr": "BUOEfMJrz2wdeGqyz46jf5VF1U2QrouFdbcV3bgj_So",
-      "pr": "BUOEfMJrz2wdeGqyz46jf5VF1U2QrouFdbcV3bgj_So"
+      "ar": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+      "sr": "SHA-256:KdGwh8H5mHFFNBXVhload6xHrVyb7wV1MEuK0ShTKSY",
+      "pr": "SHA-256:OBTJp0mKtpZPmZGPU_8E3ruxolLYcwUqUgmHLWKVA4I"
+    },
+    {
+      "v": 2,
+      "actions": [
+        {
+          "pay": {
+            "alg": "ES256",
+            "msg": "Third action",
+            "now": 1700000002,
+            "tmb": "U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+            "typ": "cyphr.me/action"
+          },
+          "sig": "r2SWg1Xd1JDz0FtLZ2l-KoBZYb7mqtJsFVPZ__LSRS0o9XE8CgefhINwkWPO1J-zDnXo8tpamPolRY3BPcxQmQ"
+        }
+      ],
+      "txs": [],
+      "keys": [],
+      "commit_id": "",
+      "ar": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
+      "sr": "SHA-256:KdGwh8H5mHFFNBXVhload6xHrVyb7wV1MEuK0ShTKSY",
+      "pr": "SHA-256:OBTJp0mKtpZPmZGPU_8E3ruxolLYcwUqUgmHLWKVA4I"
     }
   ],
   "digests": [
-    "MDysJnIKSmGSGuOoO4awid_auCK2OKyDSLzVMBuxLi4",
-    "QmPZZCq-dcVOZa6VM7KLWgvRZ2IPZDl-umJLBbFQAMU"
+    "kbag9x4m3MGs2iaOTKZ_kdSAVYM4D_fSIlmEA9AQWo0",
+    "QmPZZCq-dcVOZa6VM7KLWgvRZ2IPZDl-umJLBbFQAMU",
+    "t5obFksIN2AHq0cAJW7qA7BsSWnJQTvVmLw2OU19knU",
+    "67XdExZczNPPq2tOXdQXUPxCbnEpF5HgHX4XzNM9B8o"
   ],
   "expected": {
     "key_count": 1,
     "level": 4,
     "kr": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
     "ar": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
-    "pr": "SHA-256:BUOEfMJrz2wdeGqyz46jf5VF1U2QrouFdbcV3bgj_So",
-    "sr": "SHA-256:BUOEfMJrz2wdeGqyz46jf5VF1U2QrouFdbcV3bgj_So",
-    "dr": "vCGXOZWCxrRMGxPAQzlU5k99XPyjrBiL1c3E69Y3ohc",
-    "pg": "",
+    "pr": "SHA-256:OBTJp0mKtpZPmZGPU_8E3ruxolLYcwUqUgmHLWKVA4I",
+    "cr": "SHA-256:H9yRSp12zBy7P0FMxmNS8zlgjhL-VYcEByHoz7zrUEg",
+    "tr": "SHA-256:95TYt4oRYMevgTJUcPSG8eCiZooc3flG5mtrWwVHAw4",
+    "sr": "SHA-256:KdGwh8H5mHFFNBXVhload6xHrVyb7wV1MEuK0ShTKSY",
+    "dr": "nG_Yszp_ft9667pmwCEX8yeRrIVDRqkY_ictzFCoWAg",
+    "pg": "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg",
     "deleted": false,
     "frozen": false
   }

@@ -27,7 +27,7 @@ use crate::state::HashAlg;
 /// variants.insert(HashAlg::Sha384, vec![0u8; 48].into_boxed_slice());
 /// let mh = MultihashDigest::new(variants);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MultihashDigest {
     variants: BTreeMap<HashAlg, Box<[u8]>>,
 }
@@ -115,12 +115,6 @@ impl MultihashDigest {
         &self.variants
     }
 
-    /// Consume self and return the inner variants map.
-    #[must_use]
-    pub fn into_variants(self) -> BTreeMap<HashAlg, Box<[u8]>> {
-        self.variants
-    }
-
     /// Get the digest for a specific algorithm, or a clear error if this
     /// multihash has no variant for it.
     ///
@@ -137,33 +131,17 @@ impl MultihashDigest {
             .ok_or(crate::error::Error::MissingVariant(alg))
     }
 
-    /// Get the digest bytes for Arrow's algorithm-fallback rule.
+    /// Get the digest bytes for Arrow's algorithm-fallback rule: SPEC.md
+    /// §2.2.10 (Singleton Promotion), resolved in full by
+    /// `docs/specs/state-tree.md`'s `[conversion]` clause. The bytes for the
+    /// requested `alg` come from exactly one of three mechanisms:
     ///
-    /// This is the component-conversion rule normatively fixed by SPEC.md
-    /// §2.2.10 (Singleton Promotion) and resolved in full by
-    /// `docs/specs/state-tree.md`'s `[conversion]` clause (settled
-    /// 2026-07-08), whose POST is marked
-    /// `VERIFIED: rs/cyphr/src/multihash.rs — MultihashDigest::arrow_component_bytes`
-    /// — i.e. this exact function. The requested-`alg` bytes come from
-    /// exactly one of three mechanisms:
-    ///
-    /// 1. **Exact match**: `alg` already has a native variant — return it directly, unconverted.
-    /// 2. **Genesis promotion** (`len == 1`): the degenerate, single-variant case of the fold,
-    ///    which `[conversion]` defines as "a degenerate case of the fold ... not a separate
-    ///    conversion step" and SPEC.md §2.2.10 defines as elevating a lone node value to its parent
-    ///    slot "without additional hashing". If this multihash has exactly one variant, its raw
-    ///    bytes are returned for any requested `alg`. A component with only one active algorithm
-    ///    thus contributes that algorithm's digest regardless of the signer's — e.g. a sole active
-    ///    key replaced by one of a different algorithm in the same commit, leaving pre/fwd with
-    ///    zero shared algorithms — rather than erroring.
-    /// 3. **Fold** (`len >= 2`, no match): with two or more variants and none matching `alg`, fold
-    ///    ALL currently-available variants together — sort, concatenate raw bytes, and hash once
-    ///    under `alg` — mirroring [`crate::state::hash_sorted_concat_bytes`] and
-    ///    `polydigest::root::combined_root`'s general fold. Mismatched- algorithm variants are
-    ///    never individually re-hashed under `alg` before folding; their raw bytes participate as
-    ///    fold inputs as-is.
-    ///
-    /// A no-op when this multihash already has `alg`.
+    /// 1. **Exact match**: a native variant is returned unconverted.
+    /// 2. **Genesis promotion** (`len == 1`): the lone variant's raw bytes are returned for any
+    ///    `alg`, so a sole active algorithm contributes its digest instead of erroring.
+    /// 3. **Fold** (`len >= 2`, no match): all variants are sorted, concatenated raw and hashed
+    ///    once under `alg`, mirroring [`crate::state::hash_sorted_concat_bytes`]; mismatched
+    ///    variants are never re-hashed individually first.
     ///
     /// # Errors
     ///
@@ -235,85 +213,15 @@ impl MultihashDigest {
     pub fn matches(&self, other: &Self) -> bool {
         let mut common = false;
         for alg in self.algorithms() {
-            if let Some(d1) = self.get(alg) {
-                if let Some(d2) = other.get(alg) {
-                    if d1 != d2 {
-                        return false;
-                    }
-                    common = true;
+            if let Some(d1) = self.get(alg)
+                && let Some(d2) = other.get(alg)
+            {
+                if d1 != d2 {
+                    return false;
                 }
+                common = true;
             }
         }
         common
-    }
-}
-
-// ============================================================================
-// Tests
-// ============================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn from_single_creates_one_variant() {
-        let digest = vec![0xDE; 32];
-        let mh = MultihashDigest::from_single(HashAlg::Sha256, digest.clone()).unwrap();
-
-        assert_eq!(mh.len(), 1);
-        assert!(mh.contains(HashAlg::Sha256));
-        assert!(!mh.contains(HashAlg::Sha384));
-        assert_eq!(mh.get(HashAlg::Sha256), Some(digest.as_slice()));
-    }
-
-    #[test]
-    fn new_accepts_multiple_variants() {
-        let mut variants = BTreeMap::new();
-        variants.insert(HashAlg::Sha256, vec![0u8; 32].into_boxed_slice());
-        variants.insert(HashAlg::Sha384, vec![1u8; 48].into_boxed_slice());
-
-        let mh = MultihashDigest::new(variants).unwrap();
-
-        assert_eq!(mh.len(), 2);
-        assert!(mh.contains(HashAlg::Sha256));
-        assert!(mh.contains(HashAlg::Sha384));
-        assert!(!mh.contains(HashAlg::Sha512));
-    }
-
-    #[test]
-    fn new_rejects_invalid_lengths() {
-        let mut variants = BTreeMap::new();
-        variants.insert(HashAlg::Sha256, vec![0u8; 31].into_boxed_slice());
-        assert!(MultihashDigest::new(variants).is_err());
-    }
-
-    #[test]
-    fn algorithms_iterates_in_order() {
-        let mut variants = BTreeMap::new();
-        variants.insert(HashAlg::Sha512, vec![0u8; 64].into_boxed_slice());
-        variants.insert(HashAlg::Sha256, vec![0u8; 32].into_boxed_slice());
-
-        let mh = MultihashDigest::new(variants).unwrap();
-        let algs: Vec<_> = mh.algorithms().collect();
-
-        // BTreeMap orders by key, HashAlg derives Ord
-        assert_eq!(algs.len(), 2);
-    }
-
-    #[test]
-    fn get_returns_none_for_missing() {
-        let mh = MultihashDigest::from_single(HashAlg::Sha256, vec![0u8; 32]).unwrap();
-        assert!(mh.get(HashAlg::Sha384).is_none());
-    }
-
-    #[test]
-    fn equality_checks_all_variants() {
-        let mh1 = MultihashDigest::from_single(HashAlg::Sha256, vec![1; 32]).unwrap();
-        let mh2 = MultihashDigest::from_single(HashAlg::Sha256, vec![1; 32]).unwrap();
-        let mh3 = MultihashDigest::from_single(HashAlg::Sha256, vec![4; 32]).unwrap();
-
-        assert_eq!(mh1, mh2);
-        assert_ne!(mh1, mh3);
     }
 }

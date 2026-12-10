@@ -9,24 +9,18 @@
 //! enough to drive a real call site without needing a fault-injecting fork
 //! of `eml` itself.
 
-use coz::Thumbprint;
 use cyphr::Principal;
-use cyphr::eml::{AlgorithmMetas, Storage};
+use cyphr::eml::{AlgorithmMetas, Storage, WriteOp};
 use cyphr::error::Error;
 use cyphr::key::Key;
 
 /// A minimal single-key genesis key, sufficient to reach
-/// `Principal::implicit_with_storage`'s `CommitTrees::open` call.
+/// `Principal::open`'s `CommitTrees::open` call.
 fn genesis_key() -> Key {
-    Key {
-        alg: "ES256".to_string(),
-        tmb: Thumbprint::from_bytes(vec![0u8; 32]),
-        pub_key: vec![0u8; 64],
-        first_seen: 0,
-        last_used: None,
-        revocation: None,
-        tag: None,
-    }
+    let pub_key = coz::Alg::from_str("ES256")
+        .and_then(|alg| alg.derive_public_key(&[1u8; 32]))
+        .expect("a valid scalar");
+    Key::from_pub_key("ES256".to_string(), pub_key).expect("key binds its tmb")
 }
 
 /// Always-failing storage error, standing in for a real infrastructure
@@ -54,25 +48,11 @@ struct FailingStorage;
 impl Storage for FailingStorage {
     type Error = InjectedStorageFailure;
 
-    async fn store_leaf(&mut self, _index: u64, _data: &[u8]) -> Result<(), Self::Error> {
-        Err(InjectedStorageFailure)
-    }
-
     async fn get_leaf(&self, _index: u64) -> Result<Vec<u8>, Self::Error> {
         Err(InjectedStorageFailure)
     }
 
     async fn len(&self) -> Result<u64, Self::Error> {
-        Err(InjectedStorageFailure)
-    }
-
-    async fn store_node(
-        &mut self,
-        _alg_id: u64,
-        _left: u64,
-        _height: u32,
-        _hash: &[u8],
-    ) -> Result<(), Self::Error> {
         Err(InjectedStorageFailure)
     }
 
@@ -85,46 +65,31 @@ impl Storage for FailingStorage {
         Err(InjectedStorageFailure)
     }
 
-    async fn store_algorithm_meta(
-        &mut self,
-        _alg_id: u64,
-        _epochs: &[(u64, u64)],
-    ) -> Result<(), Self::Error> {
-        Err(InjectedStorageFailure)
-    }
-
     async fn load_algorithm_metas(&self) -> Result<AlgorithmMetas, Self::Error> {
         Err(InjectedStorageFailure)
     }
 
-    async fn load_log_meta(&self) -> Result<Option<(u64, u8)>, Self::Error> {
+    async fn append_count(&self) -> Result<u64, Self::Error> {
         Err(InjectedStorageFailure)
     }
 
-    async fn load_checkpoint_roots(&self) -> Result<Vec<(u64, Vec<u8>)>, Self::Error> {
+    async fn get_keyed(&self, _key: &[u8]) -> Result<Option<Vec<u8>>, Self::Error> {
         Err(InjectedStorageFailure)
     }
 
-    async fn write_batch(
-        &mut self,
-        _leaves: &[(u64, &[u8])],
-        _nodes: &[(u64, u64, u32, &[u8])],
-        _algorithm_metas: &[(u64, &[(u64, u64)])],
-        _log_meta: Option<(u64, u8)>,
-        _checkpoint_roots: &[(u64, &[u8])],
-    ) -> Result<(), Self::Error> {
+    async fn apply(&mut self, _ops: &[WriteOp<'_>]) -> Result<(), Self::Error> {
         Err(InjectedStorageFailure)
     }
 }
 
-/// ac-storage-error-honest: `CommitTrees::open` (principal.rs's
-/// `implicit_with_storage`, one of the 16 enumerated sites) must surface a
+/// `CommitTrees::open` (principal.rs's
+/// `open`) must surface a
 /// backend failure as `Error::Storage`, not `Error::UnsupportedAlgorithm` —
 /// the genesis key's algorithm is valid and fully supported; only the
 /// storage backend is broken.
-#[test]
-fn storage_backend_failure_surfaces_as_storage_error() {
-    let result = Principal::implicit_with_storage(genesis_key(), FailingStorage);
+#[tokio::test]
+async fn storage_backend_failure_surfaces_as_storage_error() {
+    let result = Principal::open(genesis_key(), FailingStorage).await;
 
     match result {
         Err(Error::Storage(_)) => {},

@@ -12,7 +12,11 @@
 //! item by item.
 #![allow(dead_code)]
 
+use test_fixtures::PushWire as _;
+use test_fixtures::kit::{Kp, b64, golden_key_json};
+
 pub mod multi;
+pub mod ops;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,8 +24,9 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use coz::Thumbprint;
 use coz::base64ct::{Base64UrlUnpadded, Encoding};
+use cyphr::PrincipalGenesis;
+use cyphr::replay::WireBundle;
 use cyphr_server::AppState;
 use cyphr_server::auth::ServerIdentity;
 use cyphr_server::auth::principal::ServerPrincipal;
@@ -29,6 +34,19 @@ use cyphr_server::config::ServerConfig;
 use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tower::ServiceExt;
+
+/// The `[limits]` line a spawned server needs for the same reason: the
+/// binary reads the real filesystem, so a fixed ceiling replaces the
+/// default floor.
+pub const ROOMY_STORAGE: &str = "max_stored_bytes = 1099511627776";
+
+/// Open an `AppState` over a roomy fake disk: the one way a test builds one,
+/// except those that pin the free-space floor itself. The default floor
+/// reads the real data-directory filesystem, which a full host disk would
+/// turn into refused writes.
+pub fn app_state(config: ServerConfig) -> Result<AppState, Box<dyn std::error::Error>> {
+    AppState::new_with_free_space(config, Arc::new(cyphr_storage::engine::FixedSpace::roomy()))
+}
 
 // ========================================================================
 // Capability 1 -- build a server (keyless, keyed, and keyed+bootstrapped)
@@ -44,7 +62,7 @@ pub fn keyless_server() -> (Arc<AppState>, TempDir) {
         data_dir: temp_dir.path().to_path_buf(),
         ..Default::default()
     };
-    let state = Arc::new(AppState::new(config).expect("failed to open keyless AppState"));
+    let state = Arc::new(app_state(config).expect("failed to open keyless AppState"));
     (state, temp_dir)
 }
 
@@ -55,6 +73,7 @@ pub fn write_signing_key(dir: &Path) -> std::path::PathBuf {
     let file = serde_json::json!({
         "alg": kp.alg.name(),
         "pub_key": Base64UrlUnpadded::encode_string(&kp.pub_bytes),
+        "v": 1,
         "prv_key": Base64UrlUnpadded::encode_string(&kp.prv_bytes),
     });
     std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
@@ -70,7 +89,33 @@ pub fn keyed_appstate(data_dir: &Path, key_path: &Path) -> AppState {
         signing_key_path: Some(key_path.to_path_buf()),
         ..Default::default()
     };
-    AppState::new(config).expect("keyed AppState opens")
+    app_state(config).expect("keyed AppState opens")
+}
+
+/// The server's principal as `init` then `serve` leave it: the one holding
+/// the key, created first when the store has none. A test that boots the
+/// same store twice goes through here, since `create` refuses a second run.
+pub async fn find_or_create_server_principal(state: &AppState, key_path: &Path) -> ServerPrincipal {
+    let identity = state.identity().cloned().expect("keyed state has identity");
+    let engine = &state.engine;
+    if let Some(found) = ServerPrincipal::find(engine, &identity, key_path)
+        .await
+        .expect("find the server principal")
+    {
+        return found;
+    }
+    ServerPrincipal::create(engine, identity, key_path)
+        .await
+        .expect("create the server principal")
+}
+
+/// Bootstrap `state`'s server principal from `key_path` and establish it,
+/// which makes a keyed state an attestor: the one way a test builds one.
+pub async fn establish_server_principal(state: &mut AppState, key_path: &Path) {
+    let principal = find_or_create_server_principal(state, key_path).await;
+    state
+        .establish(Arc::new(principal))
+        .expect("a keyed state establishes");
 }
 
 /// A keyed, bootstrapped `AppState` -- the attestor condition -- plus the
@@ -81,17 +126,8 @@ pub async fn attestor_server() -> (Arc<AppState>, Arc<ServerIdentity>, TempDir) 
     let dir = tempfile::tempdir().expect("tempdir");
     let key_path = write_signing_key(dir.path());
     let mut state = keyed_appstate(&dir.path().join("data"), &key_path);
-    let identity = state.identity.clone().expect("keyed state has identity");
-
-    let sp = ServerPrincipal::bootstrap(
-        &state.engine,
-        identity.clone(),
-        &key_path,
-        &state.config.data_dir,
-    )
-    .await
-    .expect("bootstrap the server principal");
-    state.principal = Some(Arc::new(sp));
+    establish_server_principal(&mut state, &key_path).await;
+    let identity = state.identity().cloned().expect("keyed state has identity");
 
     (Arc::new(state), identity, dir)
 }
@@ -115,123 +151,142 @@ pub fn load_golden(category: &str, name: &str) -> serde_json::Value {
     serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {path:?}: {e}"))
 }
 
-/// Convert a golden fixture's key JSON to a domain `cyphr::Key`.
-pub fn golden_key_to_domain(gk: &serde_json::Value) -> cyphr::Key {
-    let alg = gk["alg"].as_str().unwrap();
-    let pub_b64 = gk["pub"].as_str().unwrap();
-    let tmb_b64 = gk["tmb"].as_str().unwrap();
-
-    let pub_bytes = Base64UrlUnpadded::decode_vec(pub_b64).unwrap();
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(tmb_b64).unwrap();
-
-    cyphr::Key {
-        alg: alg.to_string(),
-        tmb: Thumbprint::from_bytes(tmb_bytes),
-        pub_key: pub_bytes,
-        first_seen: 0,
-        last_used: None,
-        revocation: None,
-        tag: None,
-    }
-}
-
 /// Build genesis from a golden fixture's `genesis_keys` array.
 pub fn make_genesis(genesis_keys: &[serde_json::Value]) -> cyphr_storage::Genesis {
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_json).collect();
     if keys.len() == 1 {
         cyphr_storage::Genesis::Implicit(keys.into_iter().next().unwrap())
     } else {
-        cyphr_storage::Genesis::Explicit(keys)
+        cyphr_storage::Genesis::Disclosed(keys)
     }
 }
 
-/// Build raw coz blobs from a golden fixture's commit, embedding key material.
-pub fn build_raw_blobs(commit: &serde_json::Value) -> Vec<Vec<u8>> {
-    let cozies = commit["txs"].as_array().expect("txs array");
-    let keys = commit["keys"].as_array();
-    let mut key_idx = 0;
-    let mut blobs = Vec::new();
+/// A golden fixture's commit line as the wire bundle a push carries.
+pub fn build_bundle(commit: &serde_json::Value) -> WireBundle {
+    cyphr_storage::CommitEntry::from_json(&commit.to_string())
+        .expect("fixture commit line")
+        .bundle()
+}
 
-    for coz_value in cozies {
-        let mut coz = coz_value.clone();
-
-        let typ = coz["pay"]["typ"].as_str().unwrap_or("");
-        let is_key_introducing = cyphr::parsed_coz::typ::is_key_introducing(typ);
-
-        if is_key_introducing {
-            if let Some(ks) = keys {
-                if key_idx < ks.len() {
-                    coz.as_object_mut()
-                        .unwrap()
-                        .insert("key".to_string(), ks[key_idx].clone());
-                    key_idx += 1;
-                }
+/// The wire bundle (SPEC 4.6.2) a client pushes for the cozies `blobs`,
+/// listed in signed order: data actions, each transaction coz a
+/// transaction of its own, and every `key` member a test attached to a coz
+/// moved to the bundle's `keys`. A coz with no `key` member keeps its exact
+/// bytes, so the unsigned members a test adds reach the server. A push
+/// carries its actions before its transactions, so an action listed after
+/// a transaction is a test defect and panics.
+pub fn bundle_of(blobs: &[Vec<u8>]) -> WireBundle {
+    let mut bundle = WireBundle::default();
+    for blob in blobs {
+        let mut bytes = blob.clone();
+        let mut value: serde_json::Value = serde_json::from_slice(blob).unwrap_or_default();
+        if let Some(entry) = value
+            .get("key")
+            .and_then(|k| serde_json::from_value::<cyphr_storage::KeyEntry>(k.clone()).ok())
+        {
+            value.as_object_mut().unwrap().remove("key");
+            bytes = serde_json::to_vec(&value).unwrap();
+            if !bundle.keys.iter().any(|k| k.tmb == entry.tmb) {
+                bundle.keys.push(entry);
             }
         }
-
-        blobs.push(serde_json::to_vec(&coz).unwrap());
+        let is_action = value["pay"]["typ"]
+            .as_str()
+            .is_some_and(|t| !cyphr::parsed_coz::typ::is_transaction(t));
+        if is_action {
+            assert!(
+                bundle.txs.is_empty(),
+                "a push carries its data actions before its transactions"
+            );
+            bundle.actions.push(bytes);
+        } else {
+            bundle.txs.push(vec![bytes]);
+        }
     }
+    bundle
+}
 
-    blobs
+/// Every coz a push body or a served bundle carries, as its object:
+/// the data actions, then each transaction's cozies, in order.
+pub fn wire_cozies(bundle: &serde_json::Value) -> Vec<serde_json::Value> {
+    let actions = bundle["actions"].as_array().into_iter().flatten();
+    let txs = bundle["txs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|tx| tx.as_array().expect("a transaction is an array"));
+    actions.chain(txs).cloned().collect()
+}
+
+/// [`push_body`] of [`bundle_of`]`(blobs)`.
+pub fn push_blobs(pg: &PrincipalGenesis, blobs: &[Vec<u8>]) -> String {
+    push_body(pg, &bundle_of(blobs))
+}
+
+/// A push body: `principal_id` and `bundle` in the wire form.
+pub fn push_body(pg: &PrincipalGenesis, bundle: &WireBundle) -> String {
+    let mut body = serde_json::to_value(bundle).expect("bundle serializes");
+    body["principal_id"] = pg.to_string().into();
+    body.to_string()
+}
+
+/// The id the fixture's genesis derives, i.e. the only `pg`
+/// `bootstrap_principal` may use for it: the PG its genesis commit names
+/// (SPEC 5.1), or for a fixture with none its genesis key's PR (SPEC 3.1).
+pub fn fixture_pg(fixture: &serde_json::Value) -> PrincipalGenesis {
+    let named = fixture["commits"]
+        .as_array()
+        .and_then(|commits| commits.first())
+        .map(build_bundle)
+        .and_then(|bundle| test_fixtures::bundle::genesis_id(&bundle));
+    named.unwrap_or_else(|| {
+        let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
+        cyphr_storage::engine::genesis_pg(&make_genesis(genesis_keys))
+            .expect("fixture genesis derives an id")
+    })
 }
 
 /// Bootstrap a principal into the engine via the validated write path, using
 /// the fixture's explicit genesis.
 pub async fn bootstrap_principal(
     state: &AppState,
-    principal_id: &str,
+    pg: &PrincipalGenesis,
     fixture: &serde_json::Value,
 ) {
     let genesis_keys = fixture["genesis_keys"].as_array().unwrap();
     let commits = fixture["commits"].as_array().unwrap();
 
     for commit in commits {
-        let blobs = build_raw_blobs(commit);
-        let blob_slices: Vec<&[u8]> = blobs.iter().map(|b| b.as_slice()).collect();
+        let bundle = build_bundle(commit);
         let genesis = make_genesis(genesis_keys);
 
         state
             .engine
-            .submit_commit(principal_id, Some(genesis), &blob_slices)
+            .push_wire(pg, Some(genesis), &bundle)
             .await
             .expect("bootstrap submit_commit failed");
     }
 }
 
-/// Load the shared cryptographic key pool backing the golden fixtures.
-pub fn load_pool() -> test_fixtures::Pool {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("tests/keys/pool.toml");
-    test_fixtures::Pool::load(&path).expect("failed to load pool.toml")
-}
-
 /// Sign a fresh "add `new_key_name`" commit onto `principal`, signed by
 /// `signer_name` (must have a known private key in `pool`). Returns the new
-/// commit's raw coz blob bytes, wire-ready for `submit_commit`.
+/// commit's wire bundle, ready for `submit_commit`.
 ///
-/// Takes `principal` by value rather than `&Principal` + internal `.clone()`
-/// deliberately: `Principal::clone()` shares the underlying `CloneableLog`'s
-/// `Arc<Mutex<Log<S>>>>`, not a deep copy, so cloning one shared starting
-/// principal for N variants would have all N append to the SAME commit tree.
-/// Each call site must instead build its own independent `Principal` (e.g. via
-/// a fresh `load_principal_from_commits` call) to get genuinely independent,
-/// mutually-exclusive alternative "next commits".
-pub fn sign_key_create_commit(
+/// Takes `principal` by value: the commit is made on it. A caller wanting
+/// several mutually-exclusive alternative "next commits" from one state
+/// passes a [`cyphr::Principal::fork`] of it to each call.
+pub async fn sign_key_create_commit(
     mut principal: cyphr::Principal,
     pool: &test_fixtures::Pool,
     signer_name: &str,
     new_key_name: &str,
     now: i64,
-) -> Vec<Vec<u8>> {
-    let signer = pool.get(signer_name).expect("signer key in pool");
-    let new_key = pool.get(new_key_name).expect("new key in pool");
+) -> WireBundle {
+    let signer = Kp::of(pool, signer_name);
+    let new_key = Kp::of(pool, new_key_name);
 
-    let signer_tmb_b64 = signer.compute_tmb_b64().expect("signer tmb");
-    let new_tmb_b64 = new_key.compute_tmb_b64().expect("new key tmb");
+    let signer_tmb_b64 = signer.tmb.to_b64();
+    let new_tmb_b64 = new_key.tmb.to_b64();
 
     // Field order is alphabetical, matching `canonicalize_value`'s
     // `sort_keys()` byte-for-byte -- the server re-canonicalizes before
@@ -246,139 +301,143 @@ pub fn sign_key_create_commit(
     });
     let pay_vec = serde_json::to_vec(&pay_value).unwrap();
 
-    let signer_prv = Base64UrlUnpadded::decode_vec(signer.prv.as_ref().expect("signer prv"))
-        .expect("valid signer prv base64");
-    let signer_pub =
-        Base64UrlUnpadded::decode_vec(&signer.pub_key).expect("valid signer pub base64");
-    let (sig_bytes, cad) = coz::sign_json(&pay_vec, &signer.alg, &signer_prv, &signer_pub)
+    let signer_prv = signer.prv();
+    let (sig_bytes, cad) = test_fixtures::sign_unchecked(&signer.alg, signer_prv, &pay_vec)
         .expect("signing supported for this algorithm");
     let czd = coz::czd_for_alg(&cad, &sig_bytes, &signer.alg).expect("czd for this algorithm");
 
-    let new_cyphr_key = cyphr::Key {
-        alg: new_key.alg.clone(),
-        tmb: coz::Thumbprint::from_bytes(
+    let new_cyphr_key = cyphr::Key::new(
+        new_key.alg.clone(),
+        coz::Thumbprint::from_bytes(
             Base64UrlUnpadded::decode_vec(&new_tmb_b64).expect("valid new key tmb base64"),
         ),
-        pub_key: Base64UrlUnpadded::decode_vec(&new_key.pub_key).expect("valid new key pub base64"),
-        first_seen: now,
-        last_used: None,
-        revocation: None,
-        tag: None,
-    };
+        new_key.pubb,
+    )
+    .expect("key binds its tmb")
+    .with_first_seen(now);
 
     let mut scope = principal.begin_commit();
     scope
         .verify_and_apply(&pay_vec, &sig_bytes, czd, Some(new_cyphr_key))
         .expect("key/create should verify against the starting principal state");
 
-    let signer_tmb = coz::Thumbprint::from_bytes(
-        Base64UrlUnpadded::decode_vec(&signer_tmb_b64).expect("valid signer tmb base64"),
-    );
     scope
-        .finalize_with_arrow(
-            &signer.alg,
-            &signer_prv,
-            &signer_pub,
-            &signer_tmb,
-            now,
-            "cyphr.me",
-        )
+        .finalize_with_software(&signer.signer(), now, "cyphr.me")
+        .await
         .expect("commit should finalize");
 
-    let entries = cyphr_storage::export_commits(&principal).expect("export the new commit");
-    let new_commit = entries.last().expect("at least one commit after finalize");
-
-    // `export_commits` deliberately doesn't embed "key" into the cozy JSON
-    // (it carries key material separately, at the commit level, for the
-    // internal CommitEntry storage format) -- but the wire format
-    // `submit_commit` parses from raw client blobs expects "key" embedded
-    // directly on the key-introducing cozy itself. Embed it here for the one
-    // key/create cozy.
-    let mut key_idx = 0;
-    new_commit
-        .cozies
-        .iter()
-        .map(|v| {
-            let mut coz = v.clone();
-            let typ = coz["pay"]["typ"].as_str().unwrap_or("");
-            if cyphr::parsed_coz::typ::is_key_introducing(typ) && key_idx < new_commit.keys.len() {
-                let key = &new_commit.keys[key_idx];
-                coz.as_object_mut().unwrap().insert(
-                    "key".to_string(),
-                    serde_json::json!({
-                        "alg": key.alg,
-                        "pub": key.pub_key,
-                        "tmb": key.tmb,
-                    }),
-                );
-                key_idx += 1;
-            }
-            serde_json::to_vec(&coz).expect("cozy serializes")
-        })
-        .collect()
+    test_fixtures::bundle::last_commit_bundle(&principal).expect("the new commit's bundle")
 }
 
-/// Build a brand-new principal's genesis push HTTP body: a `key/create`
-/// closed by `commit/create`, the genesis key embedded on the closing cozy --
-/// the wire contract `resolve_genesis` requires for a never-before-seen
-/// principal.
-pub fn build_genesis_push_body(pool: &test_fixtures::Pool, principal_id: &str, now: i64) -> String {
-    let golden = pool.get("golden").expect("golden key in pool");
-    let golden_key = cyphr::Key {
-        alg: golden.alg.clone(),
-        tmb: golden.compute_tmb().expect("golden tmb"),
-        pub_key: Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("golden pub b64"),
-        first_seen: 0,
-        last_used: None,
-        revocation: None,
-        tag: None,
-    };
-    let principal = cyphr::Principal::implicit(golden_key.clone()).expect("implicit genesis");
-    let mut blobs = sign_key_create_commit(principal, pool, "golden", "key_a", now);
-
-    let closing_idx = blobs.len() - 1;
-    let mut closing: serde_json::Value = serde_json::from_slice(&blobs[closing_idx]).unwrap();
-    closing.as_object_mut().unwrap().insert(
-        "key".to_string(),
-        serde_json::json!({
-            "alg": golden_key.alg,
-            "pub": golden.pub_key,
-            "tmb": Base64UrlUnpadded::encode_string(golden_key.tmb.as_bytes()),
-        }),
-    );
-    blobs[closing_idx] = serde_json::to_vec(&closing).unwrap();
-
-    serde_json::json!({
-        "principal_id": principal_id,
-        "blobs": blobs.iter().map(|b| Base64UrlUnpadded::encode_string(b)).collect::<Vec<_>>(),
-    })
-    .to_string()
+/// The id a principal with an implicit genesis on pool key `name` derives
+/// (SPEC 3.1): that key's thumbprint under its algorithm's hash. A
+/// principal that commits is keyed by its PG instead ([`genesis_push_id`]).
+pub fn implicit_pg(pool: &test_fixtures::Pool, name: &str) -> PrincipalGenesis {
+    let key = pool
+        .get(name)
+        .expect("key in pool")
+        .key()
+        .expect("pool key");
+    cyphr_storage::engine::genesis_pg(&cyphr_storage::Genesis::Implicit(key))
+        .expect("pool key derives an id")
 }
 
-/// Build a second commit push HTTP body for an existing principal (introducing `key_b`).
-pub fn build_second_commit_push_body(
+/// The principal [`build_genesis_push_body_with`] pushes and its genesis
+/// commit's blobs: `genesis_name` creates itself, then `new_key_name`.
+async fn genesis_push(
     pool: &test_fixtures::Pool,
-    principal_id: &str,
+    genesis_name: &str,
+    new_key_name: &str,
+    now: i64,
+) -> (cyphr::Principal, WireBundle) {
+    let key = |name: &str| {
+        pool.get(name)
+            .expect("key in pool")
+            .key()
+            .expect("pool key")
+    };
+    let mut principal = cyphr::Principal::implicit(key(genesis_name))
+        .await
+        .expect("genesis");
+    let bundle = test_fixtures::bundle::genesis_bundle(
+        &mut principal,
+        &Kp::of(pool, genesis_name),
+        &[key(new_key_name)],
+        now,
+    )
+    .await
+    .expect("genesis commit");
+    (principal, bundle)
+}
+
+/// The id (the PG) of the principal whose genesis commit
+/// [`build_genesis_push_body_with`] builds for `genesis_name` and
+/// `new_key_name`. The PG is the state the genesis keys root, whatever
+/// the commit's time.
+pub async fn genesis_push_id(
+    pool: &test_fixtures::Pool,
+    genesis_name: &str,
+    new_key_name: &str,
+) -> PrincipalGenesis {
+    let (_, bundle) = genesis_push(pool, genesis_name, new_key_name, 1).await;
+    test_fixtures::bundle::genesis_id(&bundle).expect("genesis PG")
+}
+
+/// The id of the standard test principal, the one `build_genesis_push_body`
+/// builds: `golden` with `key_a`.
+pub async fn golden_pg(pool: &test_fixtures::Pool) -> PrincipalGenesis {
+    genesis_push_id(pool, "golden", "key_a").await
+}
+
+/// The principal [`build_genesis_push_body_with`] pushes, after its genesis
+/// commit: the state a test signs its next commit on.
+pub async fn genesis_pushed_principal(
+    pool: &test_fixtures::Pool,
+    genesis_name: &str,
+    new_key_name: &str,
+    now: i64,
+) -> cyphr::Principal {
+    genesis_push(pool, genesis_name, new_key_name, now).await.0
+}
+
+/// Build a brand-new principal's genesis push HTTP body: its genesis
+/// commit (SPEC 5.1, 5.3), in which `genesis_name` creates itself and
+/// `new_key_name`, then signs the `principal/create` and `commit/create`.
+/// Every `key/create` discloses its key, so the principal reads from the
+/// blobs alone. Its id is [`genesis_push_id`]; pass that as
+/// `pg` unless the test deliberately pushes under another one.
+pub async fn build_genesis_push_body_with(
+    pool: &test_fixtures::Pool,
+    genesis_name: &str,
+    new_key_name: &str,
+    pg: &PrincipalGenesis,
     now: i64,
 ) -> String {
-    let golden = pool.get("golden").expect("golden key in pool");
-    let golden_key = cyphr::Key {
-        alg: golden.alg.clone(),
-        tmb: golden.compute_tmb().expect("golden tmb"),
-        pub_key: Base64UrlUnpadded::decode_vec(&golden.pub_key).expect("golden pub b64"),
-        first_seen: 0,
-        last_used: None,
-        revocation: None,
-        tag: None,
-    };
-    let principal = cyphr::Principal::implicit(golden_key.clone()).expect("implicit genesis");
-    let blobs = sign_key_create_commit(principal, pool, "golden", "key_b", now);
+    let (_, bundle) = genesis_push(pool, genesis_name, new_key_name, now).await;
+    push_body(pg, &bundle)
+}
 
-    serde_json::json!({
-        "principal_id": principal_id,
-        "blobs": blobs.iter().map(|b| Base64UrlUnpadded::encode_string(b)).collect::<Vec<_>>(),
-    })
-    .to_string()
+/// The standard genesis push: `golden` with `key_a`.
+pub async fn build_genesis_push_body(
+    pool: &test_fixtures::Pool,
+    pg: &PrincipalGenesis,
+    now: i64,
+) -> String {
+    build_genesis_push_body_with(pool, "golden", "key_a", pg, now).await
+}
+
+/// Build a second commit push HTTP body for the standard principal
+/// ([`build_genesis_push_body`] pushed at `genesis_now`), introducing
+/// `key_b`, signed by `golden`.
+pub async fn build_second_commit_push_body(
+    pool: &test_fixtures::Pool,
+    pg: &PrincipalGenesis,
+    genesis_now: i64,
+    now: i64,
+) -> String {
+    let principal = genesis_pushed_principal(pool, "golden", "key_a", genesis_now).await;
+    let bundle = sign_key_create_commit(principal, pool, "golden", "key_b", now).await;
+    push_body(pg, &bundle)
 }
 
 // ========================================================================
@@ -447,4 +506,141 @@ pub fn envelope_payload(body: &serde_json::Value) -> &serde_json::Value {
          {body:?}"
     );
     &body["payload"]
+}
+
+/// The `payload` of a well-formed envelope, signed or not, for a suite whose
+/// peer is a keyed server.
+pub fn attested_payload(body: &serde_json::Value) -> &serde_json::Value {
+    assert_eq!(
+        body["v"],
+        serde_json::json!(1),
+        "response must carry envelope v=1: {body:?}"
+    );
+    &body["payload"]
+}
+
+/// One commit on `p` in which pool key `signer` creates pool key `name`,
+/// finalized by `signer` at `now`; its bundle.
+pub async fn key_commit_by(
+    p: &mut cyphr::Principal,
+    signer: &str,
+    name: &str,
+    now: i64,
+) -> WireBundle {
+    let pool = test_fixtures::Pool::load_default();
+    let s = Kp::of(&pool, signer);
+    let key = Kp::of(&pool, name).key();
+    let mut pay = serde_json::json!({
+        "alg": s.alg, "id": key.tmb().to_b64(), "now": now,
+        "tmb": s.tmb.to_b64(), "typ": "cyphr.me/cyphr/key/create"
+    });
+    if let Some(obj) = pay.as_object_mut() {
+        obj.sort_keys();
+    }
+    let pay = serde_json::to_vec(&pay).expect("pay");
+    let prv = s.prv();
+    let (sig, cad) = test_fixtures::sign_unchecked(&s.alg, prv, &pay).expect("sign");
+    let czd = coz::czd_for_alg(&cad, &sig, &s.alg).expect("czd");
+    let mut scope = p.begin_commit();
+    scope
+        .verify_and_apply(&pay, &sig, czd, Some(key))
+        .expect("applies");
+    scope
+        .finalize_with_software(&s.signer(), now, "cyphr.me")
+        .await
+        .expect("finalizes");
+    WireBundle::of_commit(p.commits().last().expect("a commit"))
+}
+
+/// `eve`'s self-signed naked revoke (SPEC 6.4) as of `rvk`: `{pay, sig, keys}`.
+pub fn eve_revoke(rvk: i64) -> serde_json::Value {
+    let pool = test_fixtures::Pool::load_default();
+    let e = Kp::of(&pool, "eve_ed25519");
+    let pay = serde_json::to_vec(&serde_json::json!({
+        "alg": e.alg, "now": rvk, "rvk": rvk, "tmb": e.tmb.to_b64(),
+        "typ": "cyphr.me/cyphr/key/revoke"
+    }))
+    .expect("pay");
+    let prv = e.prv();
+    let (sig, _) = test_fixtures::sign_unchecked(&e.alg, prv, &pay).expect("sign");
+    serde_json::json!({
+        "pay": serde_json::from_slice::<serde_json::Value>(&pay).expect("pay"),
+        "sig": Base64UrlUnpadded::encode_string(&sig),
+        "keys": [{"alg": e.alg, "pub": b64(&e.pubb)}],
+    })
+}
+
+/// A gossip table naming one peer by URL alone: the peer is pinned on first
+/// use, so it must be a keyed server.
+pub fn plain_gossip(url: impl Into<String>) -> cyphr_server::config::GossipConfig {
+    cyphr_server::config::GossipConfig {
+        peers: vec![url.into()],
+        ..Default::default()
+    }
+}
+
+/// The labelled spelling (`ALG:digest`) of the pool key `name`'s thumbprint,
+/// as `/revoked` takes one: labelled by the key's own hash algorithm.
+pub fn labelled_pool_key(name: &str) -> String {
+    test_fixtures::Pool::load_default()
+        .get(name)
+        .expect("a pool key")
+        .key()
+        .expect("a key")
+        .tmb_tagged()
+        .expect("a labelled thumbprint")
+        .to_string()
+}
+
+/// The algorithm and private key of the server key kept in
+/// `key_dir/signing-key.json` (what `write_signing_key` writes), for tests
+/// that sign a pay no honest signer produces through
+/// `test_fixtures::sign_unchecked`.
+#[allow(dead_code)]
+pub fn server_key(key_dir: &Path) -> (String, Vec<u8>) {
+    let file: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(key_dir.join("signing-key.json")).expect("read signing key"),
+    )
+    .expect("key file json");
+    let prv = Base64UrlUnpadded::decode_vec(file["prv_key"].as_str().expect("prv_key"))
+        .expect("prv_key base64url");
+    (file["alg"].as_str().expect("alg").to_owned(), prv)
+}
+
+/// `pay` (a server-signed coz pay, as issued, edited by the caller) signed
+/// again by the server key in `key_dir`: what a message the server signed
+/// itself looks like, whatever its claims.
+#[allow(dead_code)]
+pub fn resigned_by_server(key_dir: &Path, pay: &serde_json::Value) -> Vec<u8> {
+    let (alg, prv) = server_key(key_dir);
+    let pay = serde_json::to_vec(pay).expect("pay json");
+    test_fixtures::sign_unchecked(&alg, &prv, &pay)
+        .expect("the server key signs")
+        .0
+}
+
+/// A key-bound token of `identity` for `pg` and `login_tmb`, as a login
+/// that passed every gate would earn it.
+#[allow(dead_code)]
+pub fn issue_token(
+    identity: &cyphr_server::auth::ServerIdentity,
+    pg: &cyphr::PrincipalGenesis,
+    audience: &str,
+    login_tmb: &cyphr::state::TaggedDigest,
+    perms: &[&str],
+    now: i64,
+    ttl_secs: i64,
+) -> String {
+    use cyphr_server::auth::login::AuthorizedLogin;
+    use cyphr_server::auth::token::{Binding, Permission, Permissions, SessionTtl};
+    let login =
+        AuthorizedLogin::for_tests(pg.clone(), audience, login_tmb.clone(), Binding::Key, now);
+    let perms = Permissions::new(
+        perms
+            .iter()
+            .map(|p| Permission::new(*p).expect("a permission")),
+    );
+    identity
+        .issue_login_token(&login, &perms, SessionTtl::new(ttl_secs).expect("a ttl"))
+        .expect("issue token")
 }

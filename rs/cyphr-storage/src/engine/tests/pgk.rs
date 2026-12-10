@@ -1,0 +1,311 @@
+//! Acceptance surface for keying stored principals by identity (the PG, or
+//! with a nonce in the genesis commit the PR after it), not by the bare
+//! genesis-key tmb.
+//!
+//! Every test states the claim it backs and the defect that turns it red.
+//! Unit level where stated, each for a stated reason: two principals
+//! sharing a PG, or a PR, cannot be built from signed cozes (a PR commits
+//! to history), so only crafted index metadata reaches them.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use cyphr::PrincipalGenesis;
+use cyphr::replay::WireBundle;
+use test_fixtures::kit::Kp;
+
+use crate::blob::{Blake3Hash, BlobStore, BlobStoreError};
+use crate::engine::error::EngineError;
+use crate::engine::ingest::Ingested;
+use crate::engine::tests::{MemoryBlobStore, contested_pg, load_pool, make_meta, pid, test_engine};
+use crate::engine::{StorageEngine, genesis_pg};
+use crate::index::{IndexableCommit, MemoryIndexer, NonEmpty};
+
+const NOW: i64 = 1_700_100_000;
+const DIGEST_A: &str = "SHA-256:U5XUZots-WmQYcQWmsO751Xk0yeVi9XUKWQ2mGz6Aqg";
+
+// ---------------------------------------------------------------------------
+// holders are sets, not first-found
+// ---------------------------------------------------------------------------
+
+fn meta_with_pr(id: &str, seq: u64, pr: &str) -> IndexableCommit {
+    let mut m = make_meta(id, seq, 1000 + seq as i64);
+    m.prs = NonEmpty::one(pr.parse().expect("a labelled digest"));
+    m
+}
+
+/// Backs the sync-patch anchor rule (an anchor names a position only on the
+/// chain that holds it). Unit: a PR present on a foreign chain but absent
+/// from this one is crafted by direct `ingest_commit`; signed cozes cannot
+/// build it.
+///
+/// Claim: a resync anchor held only by ANOTHER principal is refused for
+/// this one; the position of a foreign commit never bounds this chain
+/// (the `or_else(first holder)` fallback in `resolve_anchor_position`).
+/// Turns red on that fallback. Control: the same anchor on its own
+/// principal resolves, so a blanket refusal fails. Scope note: whether PGK
+/// closes this gap is open.
+///
+/// Invariant guarded: a position names a commit only on the chain that
+/// holds it. Anchors are data; no type binds one to a chain.
+#[tokio::test]
+async fn holders_patch_anchor_held_only_by_another_principal_is_refused() {
+    let engine = test_engine();
+    for seq in 0..3u64 {
+        engine
+            .ingest_metadata(
+                &super::placeholder_commit(seq as i64),
+                make_meta("alice", seq, 1000 + seq as i64),
+            )
+            .await
+            .expect("ingest alice");
+    }
+    engine
+        .ingest_metadata(
+            &super::placeholder_commit(9),
+            meta_with_pr("bob", 0, DIGEST_A),
+        )
+        .await
+        .expect("ingest bob");
+    let anchor: cyphr::state::TaggedDigest = DIGEST_A.parse().expect("digest");
+    engine
+        .get_patch(&pid("bob"), Some(&anchor), None)
+        .await
+        .expect("control: the anchor resolves on its own principal");
+    let foreign = engine.get_patch(&pid("alice"), Some(&anchor), None).await;
+    assert!(
+        foreign.is_err(),
+        "bob's anchor bounded alice's chain: {:?}",
+        foreign.map(|p| p.entries.len())
+    );
+}
+
+// ---------------------------------------------------------------------------
+// alias race: the alias claim is serialized with the durable write
+// ---------------------------------------------------------------------------
+
+/// A blob store whose first two `put`s rendezvous: each waits (by yielding
+/// to the scheduler, never by the clock) until both ingests have reached
+/// their first durable write, or a bounded number of yields passes. On a
+/// single-threaded runtime a task that CAN progress reaches the gate within
+/// one yield, so the outcome is a function of the code, not of timing: if
+/// the second ingest is blocked on a lock the first holds, it never
+/// arrives, the bound expires and the first proceeds.
+#[derive(Clone)]
+struct GatedBlobs {
+    inner: MemoryBlobStore,
+    arrived: Arc<AtomicUsize>,
+}
+
+impl BlobStore for GatedBlobs {
+    async fn persist(&self) -> Result<(), BlobStoreError> {
+        self.inner.persist().await
+    }
+
+    fn put(&self, data: &[u8]) -> impl Future<Output = Result<Blake3Hash, BlobStoreError>> + Send {
+        let data = data.to_vec();
+        let me = self.clone();
+        async move {
+            let n = me.arrived.fetch_add(1, Ordering::SeqCst);
+            if n < 2 {
+                for _ in 0..200 {
+                    if me.arrived.load(Ordering::SeqCst) >= 2 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }
+            me.inner.put(&data).await
+        }
+    }
+
+    fn get(
+        &self,
+        hash: &Blake3Hash,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, BlobStoreError>> + Send {
+        self.inner.get(hash)
+    }
+
+    fn exists(
+        &self,
+        hash: &Blake3Hash,
+    ) -> impl Future<Output = Result<bool, BlobStoreError>> + Send {
+        self.inner.exists(hash)
+    }
+
+    fn iter(
+        &self,
+    ) -> impl Future<
+        Output = Result<
+            Box<dyn Iterator<Item = Result<Blake3Hash, BlobStoreError>> + Send>,
+            BlobStoreError,
+        >,
+    > + Send {
+        self.inner.iter()
+    }
+}
+
+fn meta_claiming_pg(id: &str) -> IndexableCommit {
+    let mut m = make_meta(id, 0, 1000);
+    m.pg_variants = vec![contested_pg()];
+    m
+}
+
+async fn stored_count(store: &MemoryBlobStore) -> usize {
+    store.iter().await.expect("iter").count()
+}
+
+/// Backs SPEC be0663f 3.7.1 (a PG alias names one principal) under
+/// concurrency. Unit: equal PGs cannot be built from signed cozes and the
+/// interleaving needs the gated blob store, so no end-to-end route reaches it.
+///
+/// Claim: two ingests contending for one PG alias, running concurrently,
+/// leave exactly one winner, a typed `Conflict` for the loser, and NO
+/// residue of the loser (blob or manifest) in the store: the alias claim
+/// (`check_commit`) and the write it admits are one critical section.
+/// The barrier forces both ingests past `check_commit` before either
+/// writes, the interleaving the per-principal lock cannot prevent (the two
+/// contenders are different principals). Turns red when `check_commit`
+/// runs outside the lock that serializes the claim with the write: the
+/// loser is then refused only at `index_commit`, after its blobs and
+/// manifest are durable (a manifest every rebuild trips over). Exercised
+/// at `ingest_commit` because equal PGs cannot be built from signed cozes;
+/// a fix may serialize inside `ingest_commit` or by keying the lock on the
+/// alias. Control: one ingest alone stores the same blob count.
+///
+/// Invariant guarded: concurrent ingests of one PG leave one winner and no
+/// residue. A race; no type encoding.
+#[tokio::test]
+async fn alias_race_equal_pg_ingests_leave_one_winner_and_no_residue() {
+    let control_blobs = MemoryBlobStore::new();
+    let control = StorageEngine::new(
+        GatedBlobs {
+            inner: control_blobs.clone(),
+            arrived: Arc::new(AtomicUsize::new(2)),
+        },
+        MemoryIndexer::new(),
+    );
+    control
+        .ingest_metadata(&super::placeholder_commit(1), meta_claiming_pg("alice"))
+        .await
+        .expect("control ingest");
+    let one_winner_blobs = stored_count(&control_blobs).await;
+    assert!(one_winner_blobs >= 2, "control stored {one_winner_blobs}");
+
+    let blobs = MemoryBlobStore::new();
+    let engine = StorageEngine::new(
+        GatedBlobs {
+            inner: blobs.clone(),
+            arrived: Arc::new(AtomicUsize::new(0)),
+        },
+        MemoryIndexer::new(),
+    );
+    let (first, second) = (super::placeholder_commit(1), super::placeholder_commit(2));
+    let (a, b) = tokio::join!(
+        engine.ingest_metadata(&first, meta_claiming_pg("alice")),
+        engine.ingest_metadata(&second, meta_claiming_pg("bob")),
+    );
+    let (winner, loser) = match (&a, &b) {
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) => ("one", e),
+        _ => panic!("expected exactly one winner: alice={a:?} bob={b:?}"),
+    };
+    assert_eq!(winner, "one");
+    assert!(
+        matches!(
+            loser,
+            EngineError::Indexer(crate::index::IndexerError::Conflict(_))
+        ),
+        "the loser must be a typed alias conflict: {loser:?}"
+    );
+    assert_eq!(
+        stored_count(&blobs).await,
+        one_winner_blobs,
+        "the refused ingest left blobs or a manifest behind"
+    );
+    let report = engine
+        .rebuild_index_with_report()
+        .await
+        .expect("rebuild survives");
+    assert!(
+        report.quarantined.is_empty(),
+        "a refused ingest left a manifest the rebuild quarantines: {report:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Guarantees (characterization: green now, must stay green after rekey)
+// ---------------------------------------------------------------------------
+
+/// The wire bundle of commit `i` of `p` (SPEC 4.6.2): a genesis commit's
+/// `key/create`s name the genesis in its `keys` (SPEC 5.1).
+fn wire_blobs(p: &cyphr::Principal, i: usize) -> WireBundle {
+    WireBundle::of_commit(p.commits().nth(i).expect("commit"))
+}
+
+/// The single-key principal on `g` after its genesis commit at `now` (SPEC
+/// 5.1: `g` creates itself, then the principal), its wire blobs and its PR
+/// after that commit. Its PG, and so its key, is the bare-tmb id whatever
+/// `now` is; distinct `now` values give distinct commits at position 0.
+async fn genesis_commit(g: &Kp, now: i64) -> (cyphr::Principal, WireBundle, PrincipalGenesis) {
+    let mut p = cyphr::Principal::implicit(g.key()).await.expect("genesis");
+    p.commit_genesis(&g.signer(), &[], now, "cyphr.me")
+        .await
+        .expect("genesis commit");
+    let blobs = wire_blobs(&p, 0);
+    let pr = PrincipalGenesis::from_initial(p.pr()).expect("pr as an id");
+    (p, blobs, pr)
+}
+
+// ---------------------------------------------------------------------------
+// rekeying: principals sharing a key stay distinct, and the index is a cache
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// keying rule: no nonce -> PG; nonce in the genesis commit -> PR after it;
+// the reported id is the key
+// ---------------------------------------------------------------------------
+
+/// Push `blobs` claiming `claim`, with no caller genesis: a new principal's
+/// genesis is the one its genesis commit discloses.
+async fn submit<B: BlobStore>(
+    engine: &StorageEngine<B, MemoryIndexer, cyphr::eml::MemoryStorage>,
+    claim: &PrincipalGenesis,
+    blobs: &WireBundle,
+) -> Result<Ingested, EngineError> {
+    super::submit_wire(engine, claim, None, blobs).await
+}
+
+/// Claim: a second, different commit 0 of a no-nonce principal (another
+/// genesis commit of the same genesis), whatever it claims as its id, is
+/// refused as a fork of the first (I2), never filed as a sibling and never
+/// merged; the stored chain is untouched. Turns red when the rival is
+/// stored under its own key (two principals on one genesis) or moves the
+/// tip.
+///
+/// Regression: a rival commit 0 of a no-nonce principal was accepted as a sibling instead of
+/// refused as a fork (pinned red in 6d8e5cad).
+#[tokio::test]
+async fn rekey_divergent_no_nonce_commit_0_is_refused_as_a_fork() {
+    let pool = load_pool();
+    let g = Kp::of(&pool, "golden");
+    let tmb = genesis_pg(&crate::Genesis::Implicit(g.key())).expect("id");
+    let engine = test_engine();
+    let (_, first, _) = genesis_commit(&g, NOW).await;
+    submit(&engine, &tmb, &first).await.expect("first");
+    let before = engine.get_tip(&tmb).await.expect("tip").expect("stored");
+    let (_, rival, rival_pr) = genesis_commit(&g, NOW + 5).await;
+    for claim in [&tmb, &rival_pr] {
+        let got = submit(&engine, claim, &rival).await;
+        assert!(got.is_err(), "rival accepted under {claim}: {got:?}");
+    }
+    let principals = crate::index::conformance::all_principals(engine.indexer())
+        .await
+        .expect("list");
+    assert_eq!(principals.len(), 1, "a sibling was stored: {principals:?}");
+    let after = engine.get_tip(&tmb).await.expect("tip").expect("stored");
+    assert_eq!(
+        (after.commit_id, after.commit_count),
+        (before.commit_id, before.commit_count)
+    );
+}

@@ -18,9 +18,9 @@ use coz::base64ct::{Base64UrlUnpadded, Encoding};
 use cyphr_server::auth::ServerIdentity;
 use cyphr_server::envelope::{Envelope, Statement};
 
-/// A fixed principal genesis id, reused from the token vector for a stable,
+/// A fixed labelled principal genesis id for a stable,
 /// recognizable payload.
-const PR: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
+const PR: &str = "SHA-256:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
 
 /// Read a committed golden vector, trimming a trailing newline so the file
 /// can end in one.
@@ -55,6 +55,7 @@ fn fixed_identity() -> (tempfile::TempDir, ServerIdentity) {
     let file = serde_json::json!({
         "alg": coz::Alg::Ed25519.name(),
         "pub_key": Base64UrlUnpadded::encode_string(&pub_key),
+        "v": 1,
         "prv_key": Base64UrlUnpadded::encode_string(&prv_key),
     });
     std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
@@ -65,26 +66,22 @@ fn fixed_identity() -> (tempfile::TempDir, ServerIdentity) {
 
 /// Build a fixed server-signed coz for the signed vector.
 fn signed_coz(identity: &ServerIdentity) -> coz::CozJson {
-    let tmb = identity
-        .alg()
-        .compute_thumbprint(identity.pub_key())
-        .expect("thumbprint");
-
-    let mut pay = coz::Pay::new();
-    pay.alg = Some(identity.alg().name().to_string());
-    pay.now = Some(1_700_000_000);
-    pay.tmb = Some(tmb);
-    pay.typ = Some("cyphr-server/statement".to_string());
-
-    let pay_json = serde_json::to_vec(&pay).expect("serialize pay");
-    let (sig, _cad) = identity.sign(&pay_json).expect("sign");
-    let pay_value = serde_json::to_value(&pay).expect("pay to value");
+    let signed = cyphr::CozDraft::new(
+        "cyphr-server/statement",
+        1_700_000_000,
+        serde_json::Map::new(),
+        cyphr::PayEncoding::AsBuilt,
+    )
+    .sign_now(identity.signer())
+    .expect("sign");
     coz::CozJson {
-        pay: pay_value,
-        sig,
+        pay: signed.pay().clone(),
+        sig: signed.sig().to_vec(),
     }
 }
 
+/// Backs: the unsigned response envelope wire form is byte-exact (golden vector).
+/// Backs: the unsigned response envelope wire form is byte-exact (golden vector).
 #[test]
 fn envelope_vectors_unsigned_is_byte_exact() {
     let env = Envelope::unsigned(demo_payload());
@@ -92,6 +89,8 @@ fn envelope_vectors_unsigned_is_byte_exact() {
     assert_eq!(wire, golden("envelope_unsigned.json"));
 }
 
+/// Backs: the signed response envelope wire form is byte-exact (golden vector).
+/// Backs: the signed response envelope wire form is byte-exact (golden vector).
 #[test]
 fn envelope_vectors_signed_is_byte_exact() {
     let (_dir, identity) = fixed_identity();

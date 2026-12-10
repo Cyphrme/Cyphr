@@ -1,0 +1,158 @@
+//! A spent login challenge stays spent across a restart (SPEC 17.2, option
+//! A: "challenge matches the one issued (prevents replay)").
+//!
+//! The server's record of spent challenges is durable server state, not
+//! process memory: a restart must not hand an attacker who captured a login
+//! one more use of it while its challenge is still unexpired.
+//!
+//! Run: `cd rs && cargo test -p cyphr-server --test login_spent_durable`
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use common::{envelope_payload, post_json, push_body};
+use cyphr_server::config::ServerConfig;
+use cyphr_server::{AppState, build_router};
+use test_fixtures::kit::{Kp, wall_clock};
+
+const AUDIENCE: &str = "cyphr.me";
+
+/// A challenge-flow login body signed by `golden`, dated now.
+fn login_body(pool: &test_fixtures::Pool, pg: &str, challenge: &serde_json::Value) -> String {
+    let signer = Kp::of(pool, "golden");
+    let prv = signer.prv();
+
+    let mut pay = coz::Pay::new();
+    pay.alg = Some(signer.alg.clone());
+    pay.now = Some(wall_clock());
+    pay.tmb = Some(signer.tmb.clone());
+    pay.typ = Some(format!("{AUDIENCE}/user/login/request/create"));
+    pay.extra.insert("pg".into(), pg.into());
+    pay.extra
+        .insert("challenge".into(), challenge["pay"]["nonce"].clone());
+
+    let pay_bytes = serde_json::to_vec(&pay).expect("pay serializes");
+    let (sig, _cad) =
+        test_fixtures::sign_unchecked(&signer.alg, prv, &pay_bytes).expect("sign login");
+    serde_json::to_string(&cyphr_net::login::LoginRequest {
+        coz: coz::CozJson {
+            pay: serde_json::to_value(&pay).expect("pay value"),
+            sig,
+        },
+        challenge: Some(serde_json::from_value(challenge.clone()).expect("challenge coz")),
+    })
+    .expect("request serializes")
+}
+
+/// One server process over `config`: the state a restart rebuilds.
+fn open(config: &ServerConfig) -> Arc<AppState> {
+    Arc::new(common::app_state(config.clone()).expect("open AppState"))
+}
+
+/// A fresh challenge from `state`.
+async fn challenge(state: &Arc<AppState>) -> serde_json::Value {
+    let (status, doc) = post_json(
+        build_router(state.clone()),
+        "/auth/challenge",
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "challenge issued: {doc:?}");
+    envelope_payload(&doc)["challenge"].clone()
+}
+
+/// Push a principal holding `golden`, returning its id.
+async fn push_principal(state: &Arc<AppState>, pool: &test_fixtures::Pool) -> String {
+    let key = |name: &str| {
+        pool.get(name)
+            .expect("key in pool")
+            .key()
+            .expect("pool key")
+    };
+    let mut principal = cyphr::Principal::implicit(key("golden"))
+        .await
+        .expect("genesis");
+    let blobs = test_fixtures::bundle::genesis_bundle(
+        &mut principal,
+        &Kp::of(pool, "golden"),
+        &[key("key_a")],
+        1_700_000_000,
+    )
+    .await
+    .expect("genesis commit");
+    let pg = test_fixtures::bundle::genesis_id(&blobs).expect("PG");
+    let (status, _) = post_json(build_router(state.clone()), "/push", push_body(&pg, &blobs)).await;
+    assert_eq!(status, StatusCode::CREATED, "genesis push");
+    pg.to_string()
+}
+
+/// A config over a temp dir holding the signing key, so a second `open`
+/// is the same server after a restart. The guard keeps the dir alive.
+fn config() -> (ServerConfig, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key_path = common::write_signing_key(dir.path());
+    let config = ServerConfig {
+        data_dir: dir.path().join("data"),
+        signing_key_path: Some(key_path),
+        audience: Some(AUDIENCE.to_string()),
+        ..Default::default()
+    };
+    (config, dir)
+}
+
+/// A login redeemed before a restart cannot be redeemed after it: the body
+/// is refused as a replayed challenge. The spent record is engine
+/// state, so a restarted server still refuses the nonce.
+#[tokio::test]
+async fn spent_challenge_stays_spent_after_restart() {
+    let (config, _dir) = config();
+    let pool = test_fixtures::Pool::load_default();
+
+    let first = open(&config);
+    let pg = push_principal(&first, &pool).await;
+    let body = login_body(&pool, &pg, &challenge(&first).await);
+    let (status, json) = post_json(build_router(first.clone()), "/auth/login", body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "first use succeeds: {json:?}");
+    drop(first);
+
+    let second = open(&config);
+    let (status, json) = post_json(build_router(second), "/auth/login", body).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a challenge spent before the restart must stay spent: {json:?}"
+    );
+    assert!(
+        json["payload"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("challenge")),
+        "the refusal names the challenge: {json:?}"
+    );
+}
+
+/// Control: after the restart a login on a fresh challenge from the new
+/// process succeeds, so the refusal above is the spent record and not a
+/// server that refuses every login once restarted.
+#[tokio::test]
+async fn fresh_challenge_logs_in_after_restart() {
+    let (config, _dir) = config();
+    let pool = test_fixtures::Pool::load_default();
+
+    let first = open(&config);
+    let pg = push_principal(&first, &pool).await;
+    let body = login_body(&pool, &pg, &challenge(&first).await);
+    let (status, json) = post_json(build_router(first.clone()), "/auth/login", body).await;
+    assert_eq!(status, StatusCode::OK, "first use succeeds: {json:?}");
+    drop(first);
+
+    let second = open(&config);
+    let body = login_body(&pool, &pg, &challenge(&second).await);
+    let (status, json) = post_json(build_router(second), "/auth/login", body).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a fresh challenge logs in: {json:?}"
+    );
+}

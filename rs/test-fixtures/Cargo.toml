@@ -8,10 +8,12 @@ version                = "0.1.0"
 
 [dependencies]
 coz.workspace       = true
-cyphr               = { path = "../cyphr" }
-cyphr-storage       = { path = "../cyphr-storage" }
+cyphr               = { path = "../cyphr", features = ["test-utils"] }
+cyphr-storage       = { path = "../cyphr-storage", features = ["test-utils"] }
 indexmap.workspace  = true
+libc                = "0.2"
 serde.workspace     = true
 serde_json          = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
+tokio.workspace     = true
 toml.workspace      = true

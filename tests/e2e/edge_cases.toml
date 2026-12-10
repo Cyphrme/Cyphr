@@ -36,6 +36,7 @@ tx = [
 # Now using only ES256 keys for this test
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000003, rvk = 1700000003, signer = "key_a", typ = "cyphr.me/cyphr/key/revoke" },
@@ -64,6 +65,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000008, rvk = 1700000008, signer = "alice", typ = "cyphr.me/cyphr/key/revoke" },
@@ -71,6 +73,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000009, rvk = 1700000009, signer = "bob", typ = "cyphr.me/cyphr/key/revoke" },
@@ -78,6 +81,7 @@ tx = [
 ]
 
 [[test.commit]]
+finalizer = "golden"
 tx = [
   [
     { now = 1700000010, rvk = 1700000010, signer = "carol", typ = "cyphr.me/cyphr/key/revoke" },
@@ -92,6 +96,16 @@ level     = 3
 [[test]]
 name      = "edge_action_only_no_tx"
 principal = ["golden"]
+
+[[test.commit]]
+tx = [
+  [
+    { now = 1700000000, signer = "golden", target = "golden", typ = "cyphr.me/cyphr/key/create" },
+  ],
+  [
+    { now = 1700000000, signer = "golden", typ = "cyphr.me/cyphr/principal/create" },
+  ],
+]
 
 [[test.action]]
 msg    = "First action"

@@ -1,12 +1,11 @@
 //! ParsedCoz commands.
 
-use cyphr::StateDigest;
+use cyphr::{PrincipalGenesis, StateDigest};
 
 use super::common::{
-    CliPrincipal, get_commits_from_engine, load_key_from_keystore, load_principal_from_engine,
-    parse_store,
+    CliPrincipal, get_commits_from_engine, labelled_signer, load_key_from_keystore,
+    load_principal_from_engine, parse_store,
 };
-use crate::keystore::JsonKeyStore;
 use crate::{Cli, Error, OutputFormat, TxCommands};
 
 /// Run a tx subcommand.
@@ -18,54 +17,54 @@ pub fn run(cli: &Cli, command: &TxCommands) -> crate::Result<()> {
 }
 
 /// List cozies for an identity.
-fn list(cli: &Cli, identity: &str) -> crate::Result<()> {
-    let principal = load_identity(cli, identity)?;
+fn list(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<()> {
+    let principal = load_identity(cli, pg)?;
 
     let cozies: Vec<_> = principal.iter_all_cozies().collect();
 
-    match cli.output {
+    match cli.format {
         OutputFormat::Json => {
             let tx_list: Vec<_> = cozies
                 .iter()
                 .enumerate()
                 .map(|(i, tx)| {
-                    serde_json::json!({
+                    Ok(serde_json::json!({
                         "index": i,
                         "kind": tx.kind().to_string(),
-                        "signer": tx.signer().to_b64(),
+                        "signer": labelled_signer(tx)?,
                         "timestamp": tx.now(),
-                        "czd": tx.czd().to_b64(),
-                    })
+                        "czd": super::common::labelled_czd(tx.hash_alg(), tx.czd())?,
+                    }))
                 })
-                .collect();
+                .collect::<crate::Result<Vec<serde_json::Value>>>()?;
 
             let output = serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "transaction_count": cozies.len(),
                 "cozies": tx_list,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Transactions for: {identity}");
-            println!();
+            outln!("Transactions for: {pg}");
+            outln!();
 
             if cozies.is_empty() {
-                println!("  (no cozies - genesis state)");
+                outln!("  (no cozies - genesis state)");
             } else {
                 for (i, tx) in cozies.iter().enumerate() {
-                    println!(
-                        "  [{}] {:?} by {} @ {}",
+                    outln!(
+                        "  [{}] {} by {} @ {}",
                         i,
                         tx.kind(),
-                        &tx.signer().to_b64()[..12],
+                        labelled_signer(tx)?,
                         tx.now()
                     );
                 }
             }
 
-            println!();
-            println!("Total: {} cozies", cozies.len());
+            outln!();
+            outln!("Total: {} cozies", cozies.len());
         },
     }
 
@@ -73,7 +72,7 @@ fn list(cli: &Cli, identity: &str) -> crate::Result<()> {
 }
 
 /// Verify coz chain integrity for an identity.
-pub fn verify(cli: &Cli, identity: &str) -> crate::Result<()> {
+pub fn verify(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<()> {
     let store = parse_store(cli)?;
 
     // Load commits from store. A real storage error here (corrupted
@@ -81,46 +80,35 @@ pub fn verify(cli: &Cli, identity: &str) -> crate::Result<()> {
     // empty Vec would make this indistinguishable from a genuine
     // zero-commit genesis identity and falsely report "OK, genesis state
     // verified" over data that actually failed to load.
-    let commits = get_commits_from_engine(&store, identity)?;
+    let commits = get_commits_from_engine(&store, pg)?;
 
     if commits.is_empty() {
         // Genesis state - verify by reconstructing from keystore
-        let keystore = JsonKeyStore::open(&cli.keystore)?;
-        let key = load_key_from_keystore(&keystore, identity)?;
-        let principal = cyphr::Principal::implicit(key)?;
+        let keystore = super::common::open_backend(cli)?;
+        let key = load_key_from_keystore(&keystore, &super::common::keystore_name(pg)?)?;
+        let principal = cyphr::PrincipalState::genesis(key)?;
 
         // Verify PG matches (L1 has no PG)
-        if let Some(pg) = principal.pg() {
-            use coz::base64ct::{Base64UrlUnpadded, Encoding};
-            let computed_pg = pg
-                .as_multihash()
-                .first_variant()
-                .map(Base64UrlUnpadded::encode_string)
-                .map_err(|e| Error::Storage(format!("PG empty: {e}")))?;
-            if computed_pg != identity {
-                return Err(Error::Storage(format!(
-                    "PG mismatch: computed {} != {}",
-                    computed_pg, identity
-                )));
-            }
+        if let Some(computed) = principal.pg() {
+            check_pg(computed, pg)?;
         }
 
-        match cli.output {
+        match cli.format {
             OutputFormat::Json => {
                 let output = serde_json::json!({
-                    "identity": identity,
+                    "identity": pg,
                     "status": "OK",
                     "commits_verified": 0,
                     "transactions_verified": 0,
                     "message": "genesis state verified",
                 });
-                println!("{}", serde_json::to_string_pretty(&output)?);
+                outln!("{}", serde_json::to_string_pretty(&output)?);
             },
             OutputFormat::Table => {
-                println!("Verification: OK");
-                println!("  Identity: {identity}");
-                println!("  Commits: 0 (genesis state)");
-                println!("  Transactions: 0");
+                outln!("Verification: OK");
+                outln!("  Identity: {pg}");
+                outln!("  Commits: 0 (genesis state)");
+                outln!("  Transactions: 0");
             },
         }
 
@@ -128,78 +116,77 @@ pub fn verify(cli: &Cli, identity: &str) -> crate::Result<()> {
     }
 
     // Detect implicit genesis: if identity (PR) is in keystore, it's an implicit genesis identity
-    let keystore = JsonKeyStore::open(&cli.keystore)?;
-    let principal = load_principal_from_engine(&store, &keystore, identity)?;
+    let keystore = super::common::open_backend(cli)?;
+    let principal = load_principal_from_engine(&store, &keystore, pg)?;
 
     // Verify PG matches
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    if let Some(pg) = principal.pg() {
-        let computed_pg = pg
-            .as_multihash()
-            .first_variant()
-            .map(Base64UrlUnpadded::encode_string)
-            .map_err(|e| Error::Storage(format!("PG empty: {e}")))?;
-        if computed_pg != identity {
-            return Err(Error::Storage(format!(
-                "PG mismatch: computed {} != expected {}",
-                computed_pg, identity
-            )));
-        }
+    if let Some(computed) = principal.pg() {
+        check_pg(computed, pg)?;
     }
 
     // Verify state digests from commits match computed state
     let Some(last_commit) = commits.last() else {
         return Ok(());
     };
-    let computed_pr = principal
-        .pr()
-        .as_multihash()
-        .first_variant()
-        .map(Base64UrlUnpadded::encode_string)
-        .map_err(|e| Error::Storage(format!("PR empty: {e}")))?;
-
-    // Parse stored pr which may be in "alg:digest" format
-    let stored_pr_digest = last_commit
-        .pr
-        .split(':')
-        .next_back()
-        .unwrap_or(&last_commit.pr);
-
-    if computed_pr != stored_pr_digest {
-        return Err(Error::Storage(format!(
-            "PR mismatch: computed {} != stored {}",
-            computed_pr, stored_pr_digest
-        )));
+    // The stored PR is labelled; compare on the algorithm it names.
+    let Some(stored) = last_commit.pr.clone() else {
+        return Err(Error::PrMismatch {
+            computed: String::new(),
+            stored: "(no PR on the last line)".to_string(),
+        });
+    };
+    let computed_bytes = principal.pr().get(stored.alg());
+    if computed_bytes != Some(stored.as_bytes()) {
+        let computed = computed_bytes
+            .and_then(|b| cyphr::state::TaggedDigest::new(stored.alg(), b.to_vec()).ok())
+            .map_or_else(|| format!("no {} variant", stored.alg()), |d| d.to_string());
+        return Err(Error::PrMismatch {
+            computed,
+            stored: stored.to_string(),
+        });
     }
+    let computed_pr = stored.to_string();
 
     let tx_count: usize = principal.iter_all_cozies().count();
 
-    match cli.output {
+    match cli.format {
         OutputFormat::Json => {
             let output = serde_json::json!({
-                "identity": identity,
+                "identity": pg,
                 "status": "OK",
                 "commits_verified": commits.len(),
                 "transactions_verified": tx_count,
                 "computed_pr": computed_pr,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            outln!("{}", serde_json::to_string_pretty(&output)?);
         },
         OutputFormat::Table => {
-            println!("Verification: OK");
-            println!("  Identity: {identity}");
-            println!("  Commits: {} verified", commits.len());
-            println!("  Transactions: {} verified", tx_count);
-            println!("  PR: {}", computed_pr);
+            outln!("Verification: OK");
+            outln!("  Identity: {pg}");
+            outln!("  Commits: {} verified", commits.len());
+            outln!("  Transactions: {} verified", tx_count);
+            outln!("  PR: {}", computed_pr);
         },
     }
 
     Ok(())
 }
 
+/// Whether the PG the history computed names `identity`.
+fn check_pg(computed: &PrincipalGenesis, pg: &PrincipalGenesis) -> crate::Result<()> {
+    use cyphr::StateDigest;
+    if computed.as_multihash().matches(pg.as_multihash()) {
+        return Ok(());
+    }
+    Err(Error::PgMismatch {
+        computed: computed.to_string(),
+        expected: pg.to_string(),
+    })
+}
+
 /// Load identity from storage or keystore.
-fn load_identity(cli: &Cli, identity: &str) -> crate::Result<CliPrincipal> {
+fn load_identity(cli: &Cli, pg: &PrincipalGenesis) -> crate::Result<CliPrincipal> {
     let store = parse_store(cli)?;
-    let keystore = JsonKeyStore::open(&cli.keystore)?;
-    load_principal_from_engine(&store, &keystore, identity)
+    let keystore = super::common::open_backend(cli)?;
+    load_principal_from_engine(&store, &keystore, pg)
 }

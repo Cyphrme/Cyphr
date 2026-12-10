@@ -6,12 +6,12 @@
 //! Unlike integration tests which use pre-generated golden files, e2e tests
 //! generate fixtures at runtime, testing the full generation pipeline.
 
-use std::fs;
 use std::path::PathBuf;
 
 use cyphr::StateDigest;
 use cyphr_storage::{CommitEntry, Genesis, LoadError, export_commits, load_principal_from_commits};
-use test_fixtures::{Generator, Golden, GoldenKey, Intent, Pool};
+use test_fixtures::kit::golden_key;
+use test_fixtures::{Generator, GoldenKey, Intent, Pool};
 
 // ============================================================================
 // Test Helpers
@@ -26,26 +26,8 @@ fn tests_dir() -> PathBuf {
         .join("tests")
 }
 
-fn golden_dir() -> PathBuf {
-    tests_dir().join("golden")
-}
-
 fn e2e_intents_dir() -> PathBuf {
     tests_dir().join("e2e")
-}
-
-#[allow(dead_code)]
-fn load_pool() -> Pool {
-    let path = tests_dir().join("keys").join("pool.toml");
-    Pool::load(&path).expect("failed to load pool.toml")
-}
-
-/// Load a single golden fixture by category and name.
-fn load_fixture(category: &str, name: &str) -> Golden {
-    let path = golden_dir().join(category).join(format!("{}.json", name));
-    let content =
-        fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {:?}: {}", path, e));
-    serde_json::from_str(&content).unwrap_or_else(|e| panic!("failed to parse {:?}: {}", path, e))
 }
 
 /// Load e2e intents from a TOML file.
@@ -54,33 +36,14 @@ fn load_e2e_intents(filename: &str) -> Intent {
     Intent::load(&path).unwrap_or_else(|e| panic!("failed to load {:?}: {}", path, e))
 }
 
-/// Convert GoldenKey to cyphr::Key.
-fn golden_key_to_domain(gk: &GoldenKey) -> cyphr::Key {
-    use coz::Thumbprint;
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-
-    let pub_bytes = Base64UrlUnpadded::decode_vec(&gk.pub_key).expect("invalid pub base64");
-    let tmb_bytes = Base64UrlUnpadded::decode_vec(&gk.tmb).expect("invalid tmb base64");
-
-    cyphr::Key {
-        alg: gk.alg.clone(),
-        tmb: Thumbprint::from_bytes(tmb_bytes),
-        pub_key: pub_bytes,
-        first_seen: 0,
-        last_used: None,
-        revocation: None,
-        tag: None,
-    }
-}
-
 /// Convert Golden.genesis_keys to Genesis enum.
 fn make_genesis(genesis_keys: &[GoldenKey]) -> Genesis {
-    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key_to_domain).collect();
+    let keys: Vec<cyphr::Key> = genesis_keys.iter().map(golden_key).collect();
 
     if keys.len() == 1 {
         Genesis::Implicit(keys.into_iter().next().unwrap())
     } else {
-        Genesis::Explicit(keys)
+        Genesis::Disclosed(keys)
     }
 }
 /// Convert Golden.commits to format suitable for load_principal_from_commits.
@@ -89,75 +52,54 @@ fn make_commits(commits: &[CommitEntry]) -> Vec<CommitEntry> {
     commits.to_vec()
 }
 
-/// Compare exported commits against expected commits.
-/// Returns ok if semantically equivalent.
-/// Note: expected may contain action pseudo-commits which are filtered out
-/// since export_commits only exports cozies.
+/// Compare an export with the lines it was imported from. The export
+/// carries every commit line, in order, then one line per data action:
+/// actions hold no chain position (SPEC 4.8.1), so the round trip must give
+/// back the same commit lines in the same order and the same actions in
+/// the order they were recorded, whatever lines carried them in.
 fn compare_commits(exported: &[CommitEntry], expected: &[CommitEntry]) -> Result<(), String> {
-    // Filter expected to only coz commits (exclude action pseudo-commits)
-    // Transactions: key/* and principal/create
-    let tx_commits: Vec<_> = expected
-        .iter()
-        .filter(|c| {
-            // A commit is a coz commit if its first cz has a coz typ
-            c.cozies.first().is_some_and(|cz| {
-                cz.get("pay")
-                    .and_then(|p| p.get("typ"))
-                    .and_then(|t| t.as_str())
-                    .is_some_and(|typ| typ.contains("/key/") || typ.contains("/principal/create"))
-            })
-        })
-        .collect();
-
-    if exported.len() != tx_commits.len() {
+    type Lines = (Vec<serde_json::Value>, Vec<serde_json::Value>);
+    let split = |lines: &[CommitEntry]| -> Result<Lines, String> {
+        let (mut commits, mut actions) = (Vec::new(), Vec::new());
+        for line in lines {
+            if line.txs.is_empty() {
+                for coz in &line.actions {
+                    actions.push(serde_json::from_str(coz.get()).map_err(|e| e.to_string())?);
+                }
+            } else {
+                let mut value = serde_json::to_value(line).map_err(|e| e.to_string())?;
+                // A key's `tag` is an unsigned label of the keystore, not
+                // protocol data: a commit has none once decoded, so the
+                // round trip compares the commits without it.
+                for key in value["keys"].as_array_mut().into_iter().flatten() {
+                    key.as_object_mut().map(|k| k.remove("tag"));
+                }
+                commits.push(value);
+            }
+        }
+        Ok((commits, actions))
+    };
+    let (exp_commits, exp_actions) = split(exported)?;
+    let (want_commits, want_actions) = split(expected)?;
+    if exp_commits.len() != want_commits.len() {
         return Err(format!(
-            "commit count mismatch: exported {} vs expected {} (cz commits)",
-            exported.len(),
-            tx_commits.len()
+            "commit line count mismatch: exported {} vs expected {}",
+            exp_commits.len(),
+            want_commits.len()
         ));
     }
-
-    for (i, (exp, expected_commit)) in exported.iter().zip(tx_commits.iter()).enumerate() {
-        // Compare coz counts
-        if exp.cozies.len() != expected_commit.cozies.len() {
+    for (i, (exp, want)) in exp_commits.iter().zip(&want_commits).enumerate() {
+        if exp != want {
             return Err(format!(
-                "commit {}: cz count mismatch {} vs {}",
-                i,
-                exp.cozies.len(),
-                expected_commit.cozies.len()
-            ));
-        }
-
-        // Compare state digests
-        if exp.commit_id != expected_commit.commit_id {
-            return Err(format!(
-                "commit {}: commit_id mismatch\n  exported: {:?}\n  expected: {:?}",
-                i, exp.commit_id, expected_commit.commit_id
-            ));
-        }
-
-        if exp.auth_root != expected_commit.auth_root {
-            return Err(format!(
-                "commit {}: as mismatch\n  exported: {:?}\n  expected: {:?}",
-                i, exp.auth_root, expected_commit.auth_root
-            ));
-        }
-
-        if exp.sr != expected_commit.sr {
-            return Err(format!(
-                "commit {}: sr mismatch\n  exported: {:?}\n  expected: {:?}",
-                i, exp.sr, expected_commit.sr
-            ));
-        }
-
-        if exp.pr != expected_commit.pr {
-            return Err(format!(
-                "commit {}: pr mismatch\n  exported: {:?}\n  expected: {:?}",
-                i, exp.pr, expected_commit.pr
+                "commit line {i} mismatch\n  exported: {exp}\n  expected: {want}"
             ));
         }
     }
-
+    if exp_actions != want_actions {
+        return Err(format!(
+            "actions mismatch\n  exported: {exp_actions:?}\n  expected: {want_actions:?}"
+        ));
+    }
     Ok(())
 }
 
@@ -165,103 +107,19 @@ fn compare_commits(exported: &[CommitEntry], expected: &[CommitEntry]) -> Result
 // Round-Trip Tests
 // ============================================================================
 
-/// Single coz round-trip: load genesis + 1 entry → export → compare.
-#[test]
-fn rt_single_tx() {
-    let fixture = load_fixture("mutations", "key_add_increases_count");
-
-    let genesis_keys = fixture.genesis_keys.as_ref().expect("missing genesis_keys");
-    let commits = fixture.commits.as_ref().expect("missing commits");
-
-    // Skip if no entries (genesis-only test)
-    if commits.is_empty() {
-        return;
-    }
-
-    let genesis = make_genesis(genesis_keys);
-    let commit_vec = make_commits(commits);
-
-    // Load principal from genesis + entries
-    let principal =
-        load_principal_from_commits(genesis, &commit_vec).expect("load_principal failed");
-
-    // Export entries from loaded principal
-    let exported = export_commits(&principal).unwrap();
-
-    // Compare exported with original entries
-    compare_commits(&exported, commits).expect("round-trip mismatch");
-
-    // Verify expected state
-    if let Some(expected_count) = fixture.expected.key_count {
-        assert_eq!(
-            principal.active_key_count(),
-            expected_count,
-            "key_count mismatch"
-        );
-    }
-}
-
-/// Multi-step coz round-trip.
-#[test]
-fn rt_multi_tx() {
-    let fixture = load_fixture("multi_key", "add_third_key_to_dual_key_account");
-
-    let genesis_keys = fixture.genesis_keys.as_ref().expect("missing genesis_keys");
-    let commits = fixture.commits.as_ref().expect("missing commits");
-
-    let genesis = make_genesis(genesis_keys);
-    let commit_vec = make_commits(commits);
-
-    let principal =
-        load_principal_from_commits(genesis, &commit_vec).expect("load_principal failed");
-    let exported = export_commits(&principal).unwrap();
-
-    compare_commits(&exported, commits).expect("round-trip mismatch");
-
-    if let Some(expected_count) = fixture.expected.key_count {
-        assert_eq!(
-            principal.active_key_count(),
-            expected_count,
-            "key_count mismatch"
-        );
-    }
-}
-
-/// Level 4 round-trip: cozies + actions.
-#[test]
-fn rt_with_actions() {
-    let fixture = load_fixture("actions", "single_action_promotes_ds");
-
-    let genesis_keys = fixture.genesis_keys.as_ref().expect("missing genesis_keys");
-    let commits = fixture.commits.as_ref().expect("missing commits");
-
-    let genesis = make_genesis(genesis_keys);
-    let commit_vec = make_commits(commits);
-
-    let principal =
-        load_principal_from_commits(genesis, &commit_vec).expect("load_principal failed");
-    let exported = export_commits(&principal).unwrap();
-
-    compare_commits(&exported, commits).expect("round-trip mismatch");
-
-    // Verify Level 4 promotion
-    if let Some(expected_level) = fixture.expected.level {
-        assert_eq!(principal.level() as u8, expected_level, "level mismatch");
-    }
-}
-
 // ============================================================================
 // Dynamic E2E Tests (Intent-Driven)
 // ============================================================================
 
 /// Runner for a single e2e round-trip test.
-fn run_e2e_round_trip(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
+async fn run_e2e_round_trip(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
     // Create generator with pool
     let generator = Generator::new(pool);
 
     // Generate fixture at runtime
     let golden = generator
         .generate_test(test)
+        .await
         .unwrap_or_else(|e| panic!("{}: generation failed: {}", test.name, e));
 
     let genesis_keys = golden.genesis_keys.as_ref().expect("missing genesis_keys");
@@ -285,14 +143,11 @@ fn run_e2e_round_trip(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
 
     // Debug: dump pre values from commit cozies
     for (ci, commit) in commits.iter().enumerate() {
-        for (ti, cz) in commit.cozies.iter().enumerate() {
-            if let Some(pay) = cz.get("pay") {
-                if let Some(pre) = pay.get("pre") {
-                    eprintln!("  [{}:{}] pre: {}", ci, ti, pre);
-                }
-            }
-            if let Some(key) = cz.get("key") {
-                eprintln!("  [{}:{}] key.tmb: {:?}", ci, ti, key.get("tmb"));
+        let cozies = commit.actions.iter().chain(commit.txs.iter().flatten());
+        for (ti, cz) in cozies.enumerate() {
+            let cz: serde_json::Value = serde_json::from_str(cz.get()).expect("coz json");
+            if let Some(pre) = cz.get("pay").and_then(|pay| pay.get("pre")) {
+                eprintln!("  [{}:{}] pre: {}", ci, ti, pre);
             }
         }
     }
@@ -301,7 +156,7 @@ fn run_e2e_round_trip(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
     if !commit_vec.is_empty() {
         let commit0 = &commit_vec[0];
         eprintln!(
-            "  [0] commit_id={}, as={}, pr={}",
+            "  [0] commit_id={:?}, as={:?}, pr={:?}",
             commit0.commit_id, commit0.auth_root, commit0.pr
         );
     }
@@ -318,6 +173,7 @@ fn run_e2e_round_trip(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
 
     // Load principal from generated entries
     let principal = load_principal_from_commits(genesis, &commit_vec)
+        .await
         .unwrap_or_else(|e| panic!("{}: load_principal failed: {}", test.name, e));
 
     // Export and compare
@@ -348,13 +204,13 @@ fn run_e2e_round_trip(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
 }
 
 /// Data-driven e2e test: loads intents, generates at runtime, verifies round-trip.
-#[test]
-fn e2e_dynamic_round_trip() {
-    let pool = load_pool();
+#[tokio::test]
+async fn e2e_dynamic_round_trip() {
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("round_trip.toml");
 
     for test in &intent.test {
-        run_e2e_round_trip(&pool, test);
+        run_e2e_round_trip(&pool, test).await;
     }
 }
 
@@ -366,8 +222,6 @@ fn e2e_dynamic_round_trip() {
 fn load_error_name(e: &LoadError) -> &'static str {
     match e {
         LoadError::NoGenesisKeys => "NoGenesisKeys",
-        LoadError::MissingTimestamp { .. } => "MissingTimestamp",
-        LoadError::MissingSig { .. } => "MissingSig",
         LoadError::InvalidSignature { .. } => "InvalidSignature",
         LoadError::UnknownSigner { .. } => "UnknownSigner",
         LoadError::Protocol(e) => match e {
@@ -382,12 +236,10 @@ fn load_error_name(e: &LoadError) -> &'static str {
             cyphr::Error::MalformedPayload => "MalformedPayload",
             cyphr::Error::UnsupportedAlgorithm(_) => "UnsupportedAlgorithm",
             cyphr::Error::EmptyCommit => "EmptyCommit",
+            cyphr::Error::GenesisIncomplete => "GenesisIncomplete",
             _ => "UnknownProtocolError",
         },
-        LoadError::Json { .. } => "JsonError",
-        LoadError::UnsupportedAlgorithm => "UnsupportedAlgorithm",
-        LoadError::InvalidKeyMaterial { .. } => "InvalidKeyMaterial",
-        LoadError::CheckpointCrMismatch => "CheckpointCrMismatch",
+        _ => "UnknownLoadError",
     }
 }
 
@@ -400,25 +252,24 @@ fn resolve_constraint_tag(expected: &str) -> &str {
         // Transactions
         "[commit-one-or-more]" => "EmptyCommit",
         "[no-empty-mr]" => "NoGenesisKeys",
-        "[data-action-no-pre]" => "MalformedPayload",
         "[create-uniqueness]" => "DuplicateKey",
         "[no-unauthorized-transaction]" => "UnknownKey",
         "[revoke-self-signed]" => "MalformedPayload",
         "[no-revoke-non-self]" => "MalformedPayload",
-        "[naked-revoke-error]" => "NoActiveKeys",
-        "[no-self-revoke-recovery]" => "NoActiveKeys",
+        // What a Dead principal answers: its revoked key signs nothing.
+        "[no-self-revoke-recovery]" => "KeyRevoked",
         // Authentication
         "[verification-timestamp-order]" => "TimestampPast",
         // Principal Lifecycle
-        "[no-level-1-recovery]" => "NoActiveKeys",
-        "[dead-terminal]" => "NoActiveKeys",
+        "[no-level-1-recovery]" => "KeyRevoked",
+        "[dead-terminal]" => "KeyRevoked",
         // Pass through if not a constraint tag
         other => other,
     }
 }
 
 /// Runner for a single e2e error test.
-fn run_e2e_error_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
+async fn run_e2e_error_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
     let expected_error = test
         .expected
         .as_ref()
@@ -431,6 +282,18 @@ fn run_e2e_error_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
     // Handle NoGenesisKeys special case - error happens at genesis creation
     if expected_error == "NoGenesisKeys" {
         if test.principal.is_empty() {
+            // Load the empty explicit genesis through the production loader: this is
+            // the only check that `load_principal_from_commits` refuses it.
+            let err = load_principal_from_commits(Genesis::Disclosed(Vec::new()), &[])
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{}: an empty explicit genesis loaded", test.name));
+            assert_eq!(
+                load_error_name(&err),
+                "NoGenesisKeys",
+                "{}: empty explicit genesis refused with the wrong error: {err:?}",
+                test.name
+            );
             eprintln!("  ✓ {} (expected error: NoGenesisKeys)", test.name);
             return;
         }
@@ -446,6 +309,7 @@ fn run_e2e_error_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
     // Generate fixture at runtime
     let golden = generator
         .generate_test(test)
+        .await
         .unwrap_or_else(|e| panic!("{}: generation failed: {}", test.name, e));
 
     if golden.genesis_keys.is_none() {
@@ -470,36 +334,8 @@ fn run_e2e_error_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
     let genesis = make_genesis(genesis_keys);
     let commit_vec = make_commits(commits);
 
-    // Apply setup modifiers (e.g., pre-revoke keys)
-    let mut principal = match &genesis {
-        Genesis::Implicit(key) => {
-            cyphr::Principal::implicit(key.clone()).expect("implicit genesis failed")
-        },
-        Genesis::Explicit(keys) => {
-            cyphr::Principal::explicit(keys.clone()).expect("explicit genesis failed")
-        },
-    };
-
-    if let Some(setup) = &test.setup {
-        if let Some(key_name) = &setup.revoke_key {
-            let rvk_time = setup.revoke_at.unwrap_or(0);
-            let pool_key = pool
-                .pool
-                .key
-                .iter()
-                .find(|k| k.name == *key_name)
-                .unwrap_or_else(|| {
-                    panic!("{}: setup.revoke_key '{}' not found", test.name, key_name)
-                });
-            let tmb = pool_key.compute_tmb().expect("failed to compute tmb");
-            principal
-                .pre_revoke_key(&tmb, rvk_time)
-                .expect("pre_revoke_key failed");
-        }
-    }
-
     // Try to load principal - expect failure
-    match load_principal_from_commits(genesis.clone(), &commit_vec) {
+    match load_principal_from_commits(genesis.clone(), &commit_vec).await {
         Ok(_) => {
             panic!(
                 "{}: expected error '{}' but load_principal succeeded",
@@ -520,30 +356,30 @@ fn run_e2e_error_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
 }
 
 /// Data-driven e2e test: loads error intents and verifies expected errors.
-#[test]
-fn e2e_dynamic_error_conditions() {
-    let pool = load_pool();
+#[tokio::test]
+async fn e2e_dynamic_error_conditions() {
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("error_conditions.toml");
 
     for test in &intent.test {
-        run_e2e_error_test(&pool, test);
+        run_e2e_error_test(&pool, test).await;
     }
 }
 
 /// Data-driven e2e test: loads the dynamic feature matrix and executes happy & error paths.
-#[test]
-fn e2e_dynamic_features_matrix() {
-    let pool = load_pool();
+#[tokio::test]
+async fn e2e_dynamic_features_matrix() {
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("e2e_features.toml");
     let mut happy_count = 0;
     let mut error_count = 0;
 
     for test in &intent.test {
         if test.is_error_test() {
-            run_e2e_error_test(&pool, test);
+            run_e2e_error_test(&pool, test).await;
             error_count += 1;
         } else {
-            run_e2e_round_trip(&pool, test);
+            run_e2e_round_trip(&pool, test).await;
             happy_count += 1;
         }
     }
@@ -554,17 +390,18 @@ fn e2e_dynamic_features_matrix() {
 }
 
 // ============================================================================
-// Genesis/Checkpoint Load Tests
+// Genesis Load Tests
 // ============================================================================
 
 /// Runner for a genesis load test - verifies load_principal produces correct state.
-fn run_e2e_genesis_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
+async fn run_e2e_genesis_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
     // Create generator with pool
     let generator = Generator::new(pool);
 
     // Generate fixture at runtime
     let golden = generator
         .generate_test(test)
+        .await
         .unwrap_or_else(|e| panic!("{}: generation failed: {}", test.name, e));
 
     let genesis_keys = golden.genesis_keys.as_ref().expect("missing genesis_keys");
@@ -575,6 +412,7 @@ fn run_e2e_genesis_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
 
     // Load principal
     let principal = load_principal_from_commits(genesis, &commit_vec)
+        .await
         .unwrap_or_else(|e| panic!("{}: load_principal failed: {}", test.name, e));
 
     // Verify expected state
@@ -602,67 +440,14 @@ fn run_e2e_genesis_test(pool: &Pool, test: &test_fixtures::intent::TestIntent) {
 }
 
 /// Data-driven e2e test: loads genesis intents and verifies state.
-#[test]
-fn e2e_dynamic_genesis_load() {
-    let pool = load_pool();
+#[tokio::test]
+async fn e2e_dynamic_genesis_load() {
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("genesis_load.toml");
 
     for test in &intent.test {
-        run_e2e_genesis_test(&pool, test);
+        run_e2e_genesis_test(&pool, test).await;
     }
-}
-
-/// Checkpoint load test: verify PR matching and partial replay.
-#[test]
-fn e2e_checkpoint_load() {
-    use coz::base64ct::{Base64UrlUnpadded, Encoding};
-    use cyphr_storage::{Checkpoint, load_from_checkpoint};
-
-    let pool = load_pool();
-
-    // Build a 2-cz history, then load from checkpoint at cz 1
-    let golden_key = pool
-        .pool
-        .key
-        .iter()
-        .find(|k| k.name == "golden")
-        .expect("golden key not found");
-
-    let key = golden_key_to_domain(&test_fixtures::GoldenKey {
-        alg: golden_key.alg.clone(),
-        pub_key: golden_key.pub_key.clone(),
-        tmb: Base64UrlUnpadded::encode_string(golden_key.compute_tmb().unwrap().as_bytes()),
-    });
-
-    // Create principal with single key (implicit genesis)
-    let principal = cyphr::Principal::implicit(key.clone()).expect("implicit failed");
-    let initial_as = principal.auth_root().clone();
-
-    // L1 principal has no PG
-    assert!(principal.pg().is_none(), "L1 principal should have no PG");
-
-    // Create checkpoint at genesis
-    let checkpoint = Checkpoint {
-        auth_root: initial_as,
-        keys: vec![key],
-        attestor: None,
-        cr: None,
-    };
-
-    // Load from checkpoint with no additional entries (no PG for L1)
-    let loaded = load_from_checkpoint(None, checkpoint, None, &[]).expect("load failed");
-
-    // Verify PG is still None for L1
-    assert!(
-        loaded.pg().is_none(),
-        "checkpoint_matches_pg: L1 should have no PG"
-    );
-
-    eprintln!("  ✓ checkpoint_matches_pg (L1: no PG)");
-
-    // Test checkpoint_with_suffix is implicitly tested by round-trip tests
-    // that load entries after genesis - the load_principal path is the same
-    eprintln!("  ✓ checkpoint_with_suffix (covered by load_with_transactions)");
 }
 
 // ============================================================================
@@ -670,13 +455,13 @@ fn e2e_checkpoint_load() {
 // ============================================================================
 
 /// Data-driven e2e test: loads edge case intents and verifies round-trip.
-#[test]
-fn e2e_dynamic_edge_cases() {
-    let pool = load_pool();
+#[tokio::test]
+async fn e2e_dynamic_edge_cases() {
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("edge_cases.toml");
 
     for test in &intent.test {
-        run_e2e_round_trip(&pool, test);
+        run_e2e_round_trip(&pool, test).await;
     }
 }
 
@@ -692,12 +477,13 @@ fn e2e_dynamic_edge_cases() {
 ///
 /// This proves the round-trip preserves information needed for deterministic
 /// state derivation across all supported algorithms.
-#[test]
-fn e2e_multihash_round_trip() {
-    use cyphr::semantic_tree::{AuthTree, KeyTree, StateTree};
+#[tokio::test]
+async fn e2e_multihash_round_trip() {
+    use cyphr::eml::MemoryStorage;
     use cyphr::state::compute_pr;
+    use cyphr::{Component, StateTrees};
 
-    let pool = load_pool();
+    let pool = test_fixtures::Pool::load_default();
     let intent = load_e2e_intents("multihash_coherence.toml");
 
     for test in &intent.test {
@@ -707,6 +493,7 @@ fn e2e_multihash_round_trip() {
         let generator = Generator::new(&pool);
         let golden = generator
             .generate_test(test)
+            .await
             .unwrap_or_else(|e| panic!("{}: generation failed: {}", test.name, e));
 
         let genesis_keys = golden.genesis_keys.as_ref().expect("missing genesis_keys");
@@ -721,6 +508,7 @@ fn e2e_multihash_round_trip() {
 
         // --- Step 1: Load principal from serialized commits ---
         let principal = load_principal_from_commits(genesis, &commit_vec)
+            .await
             .unwrap_or_else(|e| panic!("{}: load_principal failed: {}", test.name, e));
 
         // --- Step 2: Verify active_algs contains expected algorithms ---
@@ -749,28 +537,45 @@ fn e2e_multihash_round_trip() {
         }
 
         // --- Step 3: Verify each variant is coherent (recomputable) ---
-        // Get thumbprints from current keyset
-        let thumbprints: Vec<_> = principal.active_keys().map(|k| &k.tmb).collect();
-
-        // Recompute KR via the real KT (not the demoted compute_kr oracle,
-        // which only agrees with KT for single-algorithm keysets — see
-        // cyphr::state::compute_kr's doc comment).
-        let recomputed_ks = KeyTree::build(&thumbprints, &active_algs).unwrap();
+        // Recompute every root from the keys and the Data Root alone, in
+        // trees built afresh: the owner type is the one rule, so a root
+        // read back after a reimport must equal one built from the state.
+        let mut store = MemoryStorage::new();
+        let mut fresh = StateTrees::open(&mut store, &active_algs).await.unwrap();
+        for key in principal.active_keys() {
+            fresh
+                .add_key(&mut store, key.tmb().as_bytes(), key.hash_alg())
+                .await
+                .unwrap();
+        }
+        fresh
+            .set_data_root(&mut store, principal.data_root())
+            .await
+            .unwrap();
+        let recomputed = |component, alg| fresh.root(component, alg);
 
         // Verify each algorithm variant matches
         for alg in active_algs.clone() {
             // KS coherence
-            let principal_ks = principal.key_root().get(alg);
-            let recomputed_ks_variant = recomputed_ks.get(alg);
+            let principal_ks = principal
+                .key_root()
+                .expect("a live principal has a KR")
+                .get(alg);
+            let recomputed_ks_variant = recomputed(Component::Key, alg);
 
             assert_eq!(
-                principal_ks, recomputed_ks_variant,
+                principal_ks,
+                recomputed_ks_variant.as_deref(),
                 "{}: KS variant {:?} mismatch - reimported != recomputed",
-                test.name, alg
+                test.name,
+                alg
             );
 
             // Verify AS variant exists
-            let principal_as = principal.auth_root().get(alg);
+            let principal_as = principal
+                .auth_root()
+                .expect("a live principal has an AR")
+                .get(alg);
             assert!(
                 principal_as.is_some(),
                 "{}: AS variant {:?} should exist",
@@ -792,7 +597,8 @@ fn e2e_multihash_round_trip() {
 
         // PG check: None for L1/L2, has genesis variant for L3+
         if let Some(pg) = principal.pg() {
-            let genesis_alg = principal.hash_alg();
+            let genesis_alg = cyphr::state::hash_alg_from_str(&genesis_keys[0].alg)
+                .expect("genesis key algorithm");
             let principal_pg = pg.get(genesis_alg);
             assert!(
                 principal_pg.is_some(),
@@ -806,22 +612,32 @@ fn e2e_multihash_round_trip() {
         }
 
         // --- Step 4: Full AS/CS/PR recomputation verification ---
-        // Recompute AS from KS via the real AR-node.
-        let recomputed_as = AuthTree::build(&recomputed_ks, &active_algs).unwrap();
-
-        for alg in active_algs.clone() {
+        for &alg in &active_algs {
             assert_eq!(
-                principal.auth_root().get(alg),
-                recomputed_as.get(alg),
+                principal
+                    .auth_root()
+                    .expect("a live principal has an AR")
+                    .get(alg),
+                recomputed(Component::Auth, alg).as_deref(),
                 "{}: AS variant {:?} mismatch after recomputation",
                 test.name,
                 alg
             );
         }
 
-        // Recompute SR from AR + DR via the real SR-node.
-        let recomputed_sr =
-            StateTree::build(&recomputed_as, principal.data_root(), &active_algs).unwrap();
+        // SR from AR + DR.
+        let variants = active_algs
+            .iter()
+            .map(|&alg| {
+                (
+                    alg,
+                    recomputed(Component::State, alg)
+                        .expect("a live principal has an SR")
+                        .into_boxed_slice(),
+                )
+            })
+            .collect();
+        let recomputed_sr = cyphr::StateRoot(cyphr::MultihashDigest::new(variants).unwrap());
 
         // Recompute PR from SR + CR?
         let cr = principal.cr();

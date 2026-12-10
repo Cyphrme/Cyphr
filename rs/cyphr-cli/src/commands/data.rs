@@ -1,0 +1,219 @@
+//! Data commands: record a signed data action, include the data root in the
+//! Principal Tree by a signed `ds/create`, and send an action to a peer.
+//!
+//! SPEC 4.8.1: a data action is recorded in the Data Tree (DT) and forms no
+//! commit. SPEC 4.8.2: DR enters PR only by a signed `ds/create`, as its
+//! `id`; the signer computes that `id` over the DT it holds, and no
+//! verifier checks it against DT. How actions travel on the wire is open in
+//! SPEC; here they travel as action-only bundles.
+
+use cyphr::replay::StoredCoz;
+use cyphr::{CozDraft, PayEncoding, PrincipalGenesis};
+use cyphr_net::TipAnswer;
+use serde_json::{Map, Value, json};
+
+use super::common::{
+    CliPrincipal, block_on, current_timestamp, get_pg_from_principal, load_principal_from_engine,
+    local_genesis, parse_store_for_commit, save_principal_to_engine,
+};
+use crate::keystore::KeyBackend;
+use crate::net::Peer;
+use crate::{Cli, DataCommands, Error, OutputFormat};
+
+/// Run a data subcommand.
+pub fn run(cli: &Cli, command: &DataCommands) -> crate::Result<()> {
+    match command {
+        DataCommands::Action {
+            identity,
+            signer,
+            msg,
+            now,
+            sign_only,
+            upgrade,
+        } => action(cli, identity, signer, msg, *now, *sign_only, *upgrade),
+        DataCommands::Commit {
+            identity,
+            signer,
+            upgrade,
+        } => commit(cli, identity, signer, *upgrade),
+        DataCommands::Submit {
+            identity,
+            peer,
+            file,
+        } => submit(cli, identity, peer, file),
+    }
+}
+
+/// Sign a coz of `typ` at `now` carrying `fields`, members sorted as the
+/// core signs its own cozies; `alg` and `tmb` are the signer's.
+pub(super) fn sign(
+    signer: &impl cyphr::signer::Signer,
+    typ: &str,
+    now: i64,
+    fields: Map<String, Value>,
+) -> crate::Result<StoredCoz> {
+    let draft = CozDraft::new(typ, now, fields, PayEncoding::Canonical);
+    Ok(block_on(draft.sign(signer))??)
+}
+
+/// The members of a draft, as `name => value` pairs.
+pub(super) fn members<const N: usize>(pairs: [(&str, Value); N]) -> Map<String, Value> {
+    pairs
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+}
+
+/// The wire coz `{pay, sig}` as a value, for printing.
+fn wire_value(coz: &StoredCoz) -> crate::Result<Value> {
+    Ok(serde_json::from_slice(&coz.to_wire())?)
+}
+
+fn emit(cli: &Cli, value: &Value, table: impl FnOnce()) -> crate::Result<()> {
+    match cli.format {
+        OutputFormat::Json => outln!("{}", serde_json::to_string_pretty(value)?),
+        OutputFormat::Table => table(),
+    }
+    Ok(())
+}
+
+/// `cyphr data action`: sign a data action; unless `sign_only`, record it in
+/// the local DT and keep it in the store as an action-only bundle.
+fn action(
+    cli: &Cli,
+    pg: &PrincipalGenesis,
+    signer_tmb: &str,
+    msg: &str,
+    now: Option<i64>,
+    sign_only: bool,
+    upgrade: bool,
+) -> crate::Result<()> {
+    let keystore = super::common::open_backend(cli)?;
+    // A recorded action needs a committed principal. Checked before anything
+    // is signed, and the genesis commit is made only on the user's `--upgrade`.
+    let mut recorded = None;
+    if !sign_only {
+        let store = parse_store_for_commit(cli, upgrade)?;
+        let mut principal = load_principal_from_engine(&store, &keystore, pg)?;
+        if principal.pg().is_none() {
+            if !upgrade {
+                return Err(Error::NoGenesisCommit { upgradable: true });
+            }
+            super::init::commit_genesis(&mut principal, &keystore, &[], &cli.authority)?;
+            save_principal_to_engine(&store, &keystore, &principal)?;
+        }
+        recorded = Some((store, principal));
+    }
+    let signer = keystore.signer(signer_tmb)?;
+    let now = now.unwrap_or_else(current_timestamp);
+    let signed = sign(
+        &signer,
+        &format!("{}/comment/create", cli.authority),
+        now,
+        members([("msg", json!(msg))]),
+    )?;
+    let czd = super::common::labelled_czd(signed.hash_alg(), signed.czd())?;
+
+    if let Some((store, mut principal)) = recorded {
+        block_on(principal.verify_and_record_action(
+            signed.pay_json(),
+            signed.sig(),
+            signed.czd().clone(),
+        ))??;
+
+        let derived_pg = get_pg_from_principal(&principal, &keystore)?;
+        let genesis = local_genesis(&keystore, pg)?;
+        let bundle = cyphr::replay::WireBundle::actions(vec![signed.to_wire()]);
+        block_on(super::common::submit_wire(
+            &store,
+            &derived_pg,
+            genesis,
+            &bundle,
+        ))??;
+    }
+
+    let out = json!({"identity": pg, "czd": czd, "recorded": !sign_only,
+        "coz": wire_value(&signed)?});
+    emit(cli, &out, || {
+        outln!("Signed data action {czd}");
+        outln!("  recorded: {}", !sign_only);
+    })
+}
+
+/// Commit one `ds/create` of `signer_tmb` onto `principal`, its id the
+/// Data Root of the Data Tree as the principal holds it now (SPEC 4.8.2).
+pub(crate) fn apply_ds_create(
+    principal: &mut CliPrincipal,
+    keystore: &impl KeyBackend,
+    signer_tmb: &str,
+    authority: &str,
+) -> crate::Result<String> {
+    let signer = keystore.signer(signer_tmb)?;
+    super::init::require_genesis_commit(principal, true)?;
+
+    let now = current_timestamp();
+    let mut scope = principal.begin_commit();
+    let dr = block_on(scope.data_tree_id())??.ok_or_else(|| {
+        Error::InvalidArgument("no data action is recorded; there is no DR to include".into())
+    })?;
+    let draft = CozDraft::new(
+        &format!("{authority}/{}", cyphr::parsed_coz::typ::DS_CREATE),
+        now,
+        members([("id", json!(dr))]),
+        PayEncoding::Canonical,
+    );
+    block_on(scope.sign_apply(&draft, &signer, None))??;
+    block_on(scope.finalize_with_signer(&signer, now, authority))??;
+    Ok(dr)
+}
+
+/// `cyphr data commit`: sign a `ds/create` whose `id` is MR over the DT
+/// this client holds, finalized as one commit; that `id` becomes DR.
+fn commit(cli: &Cli, pg: &PrincipalGenesis, signer_tmb: &str, upgrade: bool) -> crate::Result<()> {
+    let keystore = super::common::open_backend(cli)?;
+    let store = parse_store_for_commit(cli, upgrade)?;
+    let mut principal = load_principal_from_engine(&store, &keystore, pg)?;
+    if principal.pg().is_none() && upgrade {
+        super::init::commit_genesis(&mut principal, &keystore, &[], &cli.authority)?;
+    }
+    let dr = apply_ds_create(&mut principal, &keystore, signer_tmb, &cli.authority)?;
+    save_principal_to_engine(&store, &keystore, &principal)?;
+
+    let commit_id = cyphr_storage::export_commits(&principal)?
+        .into_iter()
+        .rfind(|l| l.commit_id.is_some())
+        .and_then(|l| l.commit_id)
+        .ok_or_else(|| Error::EmptyHistory(pg.to_string()))?;
+    let out = json!({"identity": pg, "dr": dr, "commit_id": commit_id});
+    emit(cli, &out, || {
+        outln!("Included DR {dr} by ds/create");
+        outln!("  commit: {commit_id}");
+    })
+}
+
+/// `cyphr data submit`: send one signed action (a coz file, as `data action
+/// --sign-only` prints it) to a peer as an action-only bundle.
+fn submit(
+    cli: &Cli,
+    pg: &PrincipalGenesis,
+    peer_url: &str,
+    file: &std::path::Path,
+) -> crate::Result<()> {
+    let coz: Value = serde_json::from_slice(&std::fs::read(file)?)?;
+    // `data action` prints the whole answer; the coz is its `coz` member.
+    let coz = coz.get("coz").unwrap_or(&coz);
+    let blob = serde_json::to_vec(coz)?;
+    let peer = Peer::new(peer_url, cli.peer_timeout_secs, cli.allow_cleartext)?;
+    let tip = block_on(async {
+        peer.push_commit(pg, &cyphr::replay::WireBundle::actions(vec![blob]))
+            .await?;
+        peer.tip(pg).await
+    })??;
+    // Only an Active peer has one tip to report.
+    let tip = match tip {
+        Some(TipAnswer::Active { commit_id }) => Some(commit_id.to_string()),
+        Some(TipAnswer::Error { .. }) | None => None,
+    };
+    let out = json!({"identity": pg, "peer": peer_url, "status": "accepted", "tip": tip});
+    emit(cli, &out, || outln!("Action accepted by {peer_url}"))
+}
