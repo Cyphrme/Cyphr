@@ -597,7 +597,9 @@ mod algorithm_set {
         let trees = CommitTrees::open(probe.landed())
             .await
             .expect("the commit log reopens");
-        commit_root_from_trees(&trees, algs).expect("commit root from the reopened log")
+        commit_root_from_trees(&trees, algs)
+            .await
+            .expect("commit root from the reopened log")
     }
 
     /// Three commits after the delete, none carrying a SHA-256 variant.

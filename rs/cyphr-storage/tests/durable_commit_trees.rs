@@ -277,6 +277,7 @@ fn principal_commit_tree_survives_disk_drop_and_reload() {
             .expect("reconstruct commit tree from disk");
 
         let restored_cr = cyphr::commit_root::commit_root_from_trees(&trees, &algs)
+            .await
             .expect("commit root from reopened trees");
 
         let blob_survived = blob_store

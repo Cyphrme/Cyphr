@@ -47,6 +47,10 @@ pub(super) const MAX_OPENER_DEPTH: usize = 16;
 const MAX_CHILDREN: usize = 257;
 /// The fewest: SR and CR.
 const MIN_CHILDREN: usize = 2;
+/// Most families a binding names: the supported hash algorithms.
+const MAX_FAMILIES: usize = 3;
+/// Most epochs of one family in a binding's timeline.
+const MAX_EPOCHS: usize = 4096;
 
 /// A digest's width in bytes.
 pub(super) fn width(alg: HashAlg) -> usize {
@@ -183,6 +187,12 @@ impl Children {
     }
 }
 
+/// What a Commit Root's binding roots commit to at one log size: the
+/// member roots (one per active family) and the epoch timeline, which
+/// polydigest recomputes each family's binding root from.
+#[derive(Clone, Debug)]
+pub(super) struct BindingW(pub eml::BindingProof);
+
 #[derive(Clone, Debug)]
 pub(super) struct PathW {
     pub alg: HashAlg,
@@ -216,6 +226,9 @@ pub(super) struct OpeningW {
     pub fwd: Vec<(HashAlg, Vec<u8>)>,
     /// The Principal Tree root's children at the commit before.
     pub cells: Children,
+    /// What the Commit Root those children hold binds, at the size before
+    /// the commit.
+    pub binding: BindingW,
 }
 
 /// A boundary leaf of a tree of the size a level states: the first or last
@@ -255,7 +268,8 @@ pub(super) struct StitchW {
 #[derive(Clone, Debug)]
 pub(super) struct Cert {
     pub top: Children,
-    pub base: Option<Children>,
+    pub top_binding: BindingW,
+    pub base: Option<(Children, BindingW)>,
     pub stitches: Vec<StitchW>,
     pub terminal: Terminal,
     /// The boundary of the tree the terminal is taken in.
@@ -283,12 +297,19 @@ struct RawPath {
 }
 
 #[derive(Serialize, Deserialize)]
+struct RawBinding {
+    member_roots: Lim<(u64, Capped<64>), MAX_FAMILIES>,
+    alg_epochs: Lim<(u64, Lim<(u64, u64), MAX_EPOCHS>), MAX_FAMILIES>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct RawOpening {
     tr_map: Capped<MAX_LEAF>,
     txs: Vec<Vec<TaggedDigest>>,
     coz: Capped<MAX_COZ>,
     fwd_variants: Lim<(String, Capped<64>), 3>,
     pt_children: RawChildren,
+    binding: RawBinding,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -324,6 +345,7 @@ struct RawStitch {
 #[derive(Serialize, Deserialize)]
 struct RawEnds {
     pt_children: RawChildren,
+    binding: RawBinding,
 }
 
 /// The terminal object: a path (`index`, `size`, `steps`) or a consistency
@@ -402,6 +424,38 @@ fn children_of(raw: RawChildren) -> Result<Children, String> {
         })
         .collect::<Result<_, String>>()?;
     Children::new(lists)
+}
+
+fn binding_of(raw: RawBinding) -> BindingW {
+    BindingW(eml::BindingProof::produce(
+        raw.member_roots
+            .0
+            .into_iter()
+            .map(|(id, r)| (id, r.0))
+            .collect(),
+        raw.alg_epochs
+            .0
+            .into_iter()
+            .map(|(id, e)| (id, e.0))
+            .collect(),
+    ))
+}
+
+fn raw_binding(b: &BindingW) -> RawBinding {
+    RawBinding {
+        member_roots: Lim(b
+            .0
+            .member_roots
+            .iter()
+            .map(|(id, r)| (*id, Capped(r.clone())))
+            .collect()),
+        alg_epochs: Lim(b
+            .0
+            .alg_epochs
+            .iter()
+            .map(|(id, e)| (*id, Lim(e.clone())))
+            .collect()),
+    }
 }
 
 fn raw_children(c: &Children) -> RawChildren {
@@ -504,6 +558,7 @@ fn opening_of(o: RawOpening) -> Result<OpeningW, String> {
         coz: o.coz.0,
         fwd,
         cells: children_of(o.pt_children)?,
+        binding: binding_of(o.binding),
     })
 }
 
@@ -518,6 +573,7 @@ fn raw_opening(o: &OpeningW) -> RawOpening {
             .map(|(a, b)| (a.to_string(), Capped(b.clone())))
             .collect()),
         pt_children: raw_children(&o.cells),
+        binding: raw_binding(&o.binding),
     }
 }
 
@@ -618,7 +674,11 @@ impl TryFrom<RawCert> for Cert {
         };
         Ok(Cert {
             top: children_of(raw.top.pt_children)?,
-            base: raw.base.map(|b| children_of(b.pt_children)).transpose()?,
+            top_binding: binding_of(raw.top.binding),
+            base: raw
+                .base
+                .map(|b| Ok::<_, String>((children_of(b.pt_children)?, binding_of(b.binding))))
+                .transpose()?,
             stitches,
             terminal,
             bounds,
@@ -674,9 +734,11 @@ impl From<&Cert> for RawCert {
         RawCert {
             top: RawEnds {
                 pt_children: raw_children(&c.top),
+                binding: raw_binding(&c.top_binding),
             },
-            base: c.base.as_ref().map(|b| RawEnds {
-                pt_children: raw_children(b),
+            base: c.base.as_ref().map(|(cells, binding)| RawEnds {
+                pt_children: raw_children(cells),
+                binding: raw_binding(binding),
             }),
             stitches,
             terminal,

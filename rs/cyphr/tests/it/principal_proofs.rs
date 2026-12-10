@@ -33,7 +33,11 @@ async fn consistency_proof_verifies() {
     let principal = principal().await;
     let alg = principal.hash_alg();
     let alg_id = hash_alg_to_u64(alg);
-    let new_root = principal.commit_trees().root(alg_id).unwrap();
+    let new_root = principal
+        .commit_trees()
+        .member_root_at(alg_id, principal.commit_trees().global_size())
+        .await
+        .unwrap();
     let hasher = MaltHasher::new(alg);
 
     let mut reference = cyphr::eml::from_storage(cyphr::eml::MemoryStorage::new(), Vec::new())

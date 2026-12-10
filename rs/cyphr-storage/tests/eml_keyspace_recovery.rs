@@ -98,7 +98,8 @@ async fn snapshot(
     for alg_id in [1u64, 2, 3] {
         if trees.has_algorithm(alg_id) {
             let root = trees
-                .root(alg_id)
+                .member_root_at(alg_id, trees.global_size())
+                .await
                 .unwrap_or_else(|e| panic!("root({alg_id}) for {pg} failed: {e}"));
             roots.push((alg_id, root));
         }

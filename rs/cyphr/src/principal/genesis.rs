@@ -127,6 +127,7 @@ impl<S: eml::Storage> Principal<S> {
                 Some(cr) => {
                     let algs: Vec<_> = cr.as_multihash().algorithms().collect();
                     crate::commit_root::commit_root_from_trees(&log, &algs)
+                        .await
                         .is_ok_and(|root| &root == cr)
                 },
             };

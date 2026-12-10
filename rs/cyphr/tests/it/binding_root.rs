@@ -4,9 +4,12 @@
 //! store, so no cyphr code sits on the expected side.
 
 use cyphr::commit_root::{MaltHasher, commit_root_from_trees_at, hash_alg_to_u64};
+use cyphr::proof::{Anchor, Cause, Certificate, Claim, verify};
 use cyphr::{HashAlg, Principal};
+use serde_json::Value;
 
 use crate::inclusion_support::{Spec, T, add_key, kp_for, world};
+use crate::log_size_support::bundle;
 
 const ALGS: [HashAlg; 2] = [HashAlg::Sha256, HashAlg::Sha512];
 
@@ -112,4 +115,39 @@ async fn single_algorithm_commit_root_is_the_member_root() {
             .map(|d| d.to_vec()),
         Some(member)
     );
+}
+
+/// Closes: fail closed on the binding step. A membership certificate of a
+/// mixed principal verifies, and the same certificate with one member root
+/// of the top binding changed is refused as `Binding`, because the pinned
+/// Commit Root's binding root no longer recomputes from it.
+#[tokio::test]
+async fn a_member_root_the_commit_root_does_not_bind_is_refused() {
+    let p = mixed().await;
+    let n = p.commit_count() as u64;
+    let claim = Claim::Member {
+        index: 0,
+        commit: bundle(&p, 0),
+    };
+    let anchor = Anchor::pin(p.root_at(n).expect("root"));
+    let wire: Value = serde_json::to_value(p.prove(n, &claim).await.expect("prove")).expect("wire");
+    let check = |w: &Value| {
+        let cert: Certificate = serde_json::from_value(w.clone()).expect("parses");
+        verify(&anchor, &cert, n, &claim)
+    };
+    assert!(check(&wire).is_ok(), "control: the honest certificate");
+
+    let mut forged = wire.clone();
+    let roots = forged["top"]["binding"]["member_roots"]
+        .as_array_mut()
+        .expect("member roots");
+    assert!(
+        roots.len() >= 2,
+        "setup: a mixed log binds two member roots"
+    );
+    let mut root = roots[0][1].as_str().expect("digest").to_owned();
+    root.replace_range(..1, if root.starts_with('A') { "B" } else { "A" });
+    roots[0][1] = Value::String(root);
+    let err = check(&forged).expect_err("a forged member root");
+    assert_eq!(err.cause(), &Cause::Binding);
 }

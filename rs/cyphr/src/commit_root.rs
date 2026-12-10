@@ -602,24 +602,105 @@ impl<S: eml::Storage> CommitTrees<S> {
             .map_err(LogError::<S>::Storage)
     }
 
-    /// Get root hash for the algorithm.
+    /// The algorithm's Commit Root cell: its EML binding root under that
+    /// algorithm's own hash (SPEC 12.2). The binding root folds every
+    /// active algorithm's member root, so with one active algorithm it is
+    /// that member root.
     ///
     /// # Errors
     ///
-    /// `UnknownAlgorithm` if `alg_id` is not registered.
-    pub fn root(&self, alg_id: u64) -> LogResult<Vec<u8>, S> {
-        self.log.root_for(alg_id)
+    /// `UnknownAlgorithm` if `alg_id` is not registered, or a storage
+    /// error.
+    pub async fn root(&self, alg_id: u64) -> LogResult<Vec<u8>, S> {
+        self.log.combined_root_for(alg_id).await
     }
 
-    /// Get the algorithm's root hash as of a historical tree size: the
-    /// root the tree had immediately after its `size`-th leaf was
-    /// appended, not the tree's current root.
+    /// The algorithm's Commit Root cell as of a historical tree size: the
+    /// binding root the log had immediately after its `size`-th leaf was
+    /// appended, not its current one.
     ///
     /// # Errors
     ///
     /// `UnknownAlgorithm`, an out-of-range size, or a storage error.
     pub async fn root_at(&self, alg_id: u64, size: u64) -> LogResult<Vec<u8>, S> {
+        self.log.combined_root_at(alg_id, size).await
+    }
+
+    /// The algorithm's binding root as it was when the commit that made
+    /// the log `size` leaves was committed, which is what that commit's
+    /// Commit Root holds. It differs from [`Self::root_at`] where an
+    /// algorithm registered after that commit starts at `size`: the log's
+    /// timeline then lists it, but the commit's own did not.
+    ///
+    /// # Errors
+    ///
+    /// `UnknownAlgorithm`, `FrozenAlgorithm` if `alg_id` was not active at
+    /// `size`, an out-of-range size, or a storage error.
+    pub async fn committed_root_at(&self, alg_id: u64, size: u64) -> LogResult<Vec<u8>, S> {
+        let binding = self.binding_at(size).await?;
+        let Some(alg) = u64_to_hash_alg(alg_id)
+            .ok()
+            .filter(|_| self.has_algorithm(alg_id))
+        else {
+            return Err(LogError::<S>::UnknownAlgorithm(alg_id));
+        };
+        if !binding.member_roots.iter().any(|(id, _)| *id == alg_id) {
+            return Err(LogError::<S>::FrozenAlgorithm(alg_id));
+        }
+        Ok(eml::combined_root(
+            &MaltHasher::new(alg),
+            &binding.member_roots,
+            &binding.alg_epochs,
+            size,
+            eml::LOG_ARITY,
+        ))
+    }
+
+    /// The algorithm's own current tree root (its member root, the one
+    /// inclusion and consistency proofs reach).
+    ///
+    /// # Errors
+    ///
+    /// `UnknownAlgorithm` if `alg_id` is not registered.
+    pub fn member_root(&self, alg_id: u64) -> LogResult<Vec<u8>, S> {
+        self.log.root_for(alg_id)
+    }
+
+    /// The algorithm's own tree root (its member root, the one inclusion
+    /// and consistency proofs reach) as of a historical tree size.
+    ///
+    /// # Errors
+    ///
+    /// `UnknownAlgorithm`, an out-of-range size, or a storage error.
+    pub async fn member_root_at(&self, alg_id: u64, size: u64) -> LogResult<Vec<u8>, S> {
         self.log.root_for_at(alg_id, size).await
+    }
+
+    /// The member roots and epoch timeline every algorithm's binding root
+    /// at `size` commits to, packaged for a verifier holding those
+    /// binding roots.
+    ///
+    /// # Errors
+    ///
+    /// `UnknownAlgorithm`, an out-of-range size, or a storage error.
+    pub(crate) async fn binding_at(&self, size: u64) -> LogResult<eml::BindingProof, S> {
+        let alg_epochs: Vec<_> = self
+            .log
+            .committed_epochs_at(size)
+            .into_iter()
+            .filter_map(|(id, e)| {
+                let e: Vec<_> = e.into_iter().filter(|&(s, _)| s < size).collect();
+                (!e.is_empty()).then_some((id, e))
+            })
+            .collect();
+        let mut member_roots = Vec::new();
+        for (id, epochs) in &alg_epochs {
+            // Active at `size`: an epoch that holds position `size - 1`.
+            if epochs.iter().any(|&(s, e)| s < size && size <= e) {
+                member_roots.push((*id, self.log.root_for_at(*id, size).await?));
+            }
+        }
+        Ok(eml::BindingProof::produce(member_roots, alg_epochs))
     }
 
     /// Generate an inclusion proof for the leaf at `index`, against the
@@ -711,8 +792,9 @@ pub fn u64_to_hash_alg(id: u64) -> crate::error::Result<HashAlg> {
         .ok_or_else(|| crate::error::Error::UnsupportedAlgorithm(id.to_string()))
 }
 
-/// Assemble a `CommitRoot` `MultihashDigest` from the EML Log.
-pub fn commit_root_from_trees<S: eml::Storage>(
+/// Assemble a `CommitRoot` `MultihashDigest` from the EML Log: each
+/// variant is that algorithm's binding root.
+pub async fn commit_root_from_trees<S: eml::Storage>(
     log: &CommitTrees<S>,
     algs: &[HashAlg],
 ) -> crate::error::Result<CommitRoot> {
@@ -721,6 +803,7 @@ pub fn commit_root_from_trees<S: eml::Storage>(
         let alg_id = hash_alg_to_u64(alg);
         let root = log
             .root(alg_id)
+            .await
             .map_err(|e| crate::error::Error::Storage(e.to_string()))?;
         variants.insert(alg, root.into_boxed_slice());
     }
@@ -755,6 +838,32 @@ pub async fn commit_root_from_trees_at<S: eml::Storage>(
     Ok(CommitRoot(md))
 }
 
+/// The `CommitRoot` the commit that made the log `size` leaves held when it
+/// was committed, read through [`CommitTrees::committed_root_at`] where
+/// [`commit_root_from_trees_at`] reads the log's present timeline. Replay of a durable log uses
+/// this, so a commit is re-derived with the Commit Root it was signed under even when
+/// a later commit registered an algorithm at `size`.
+///
+/// # Errors
+///
+/// A storage error, or an algorithm the log does not hold or that was not
+/// active at `size`.
+pub async fn commit_root_as_committed_at<S: eml::Storage>(
+    log: &CommitTrees<S>,
+    algs: &[HashAlg],
+    size: u64,
+) -> crate::error::Result<CommitRoot> {
+    let mut variants = BTreeMap::new();
+    for &alg in algs {
+        let root = log
+            .committed_root_at(hash_alg_to_u64(alg), size)
+            .await
+            .map_err(|e| crate::error::Error::Storage(e.to_string()))?;
+        variants.insert(alg, root.into_boxed_slice());
+    }
+    Ok(CommitRoot(MultihashDigest::new(variants)?))
+}
+
 /// Assemble a `CommitRoot` from a staged append: the CR the log will report
 /// once `staged` is committed, read before anything is written.
 pub(crate) fn commit_root_from_staged<S: eml::Storage>(
@@ -764,7 +873,7 @@ pub(crate) fn commit_root_from_staged<S: eml::Storage>(
     let mut variants = BTreeMap::new();
     for &alg in algs {
         let root = staged
-            .root_for(hash_alg_to_u64(alg))
+            .combined_root_for(hash_alg_to_u64(alg))
             .map_err(|e| crate::error::Error::Storage(e.to_string()))?;
         variants.insert(alg, root.into_boxed_slice());
     }
@@ -864,9 +973,17 @@ mod tests {
         commit_leaf_to(&mut detached, &[1, 3], 3).await;
         commit_leaf_to(&mut reopened, &[1, 3], 3).await;
         for id in [1, 3] {
-            let want = whole.root(id).expect("root");
-            assert_eq!(detached.root(id).expect("root"), want, "detached, alg {id}");
-            assert_eq!(reopened.root(id).expect("root"), want, "reopened, alg {id}");
+            let want = whole.root(id).await.expect("root");
+            assert_eq!(
+                detached.root(id).await.expect("root"),
+                want,
+                "detached, alg {id}"
+            );
+            assert_eq!(
+                reopened.root(id).await.expect("root"),
+                want,
+                "reopened, alg {id}"
+            );
         }
     }
 }

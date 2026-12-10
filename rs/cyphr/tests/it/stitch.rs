@@ -1008,9 +1008,13 @@ async fn forged_consistency(p: &Principal, m: u64, size: u64, invent: bool) -> V
         t.append(&leaf).await.expect("append");
     }
     if !invent {
-        let genuine = p.commit_trees().root_at(alg, size).await.expect("root");
+        let genuine = p
+            .commit_trees()
+            .member_root_at(alg, size)
+            .await
+            .expect("root");
         assert_eq!(
-            t.root(alg).expect("root"),
+            t.member_root(alg).expect("root"),
             genuine,
             "the construction is faithful"
         );
@@ -2361,7 +2365,7 @@ async fn the_forgery_construction_is_sound() {
     let p = single(3, 3).await;
     let alg = hash_alg_to_u64(HashAlg::Sha512);
     let _ = forged_consistency(&p, 2, 4, false).await; // asserts the root
-    let genuine = p.commit_trees().root_at(alg, 4).await.expect("root");
+    let genuine = p.commit_trees().member_root_at(alg, 4).await.expect("root");
     let mut t = CommitTrees::open(cyphr::eml::MemoryStorage::new())
         .await
         .expect("open");
@@ -2380,5 +2384,5 @@ async fn the_forgery_construction_is_sound() {
         };
         t.append(&leaf).await.expect("append");
     }
-    assert_ne!(t.root(alg).expect("root"), genuine);
+    assert_ne!(t.member_root(alg).expect("root"), genuine);
 }
