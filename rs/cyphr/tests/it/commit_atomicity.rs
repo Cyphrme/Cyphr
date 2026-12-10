@@ -732,4 +732,46 @@ mod algorithm_set {
         assert_eq!(reopened_cr(&probe, &algs).await, expected);
         assert_eq!(*p.cr().expect("cr"), expected);
     }
+
+    /// Claim: a crash between an algorithm's return and the commit's leaf
+    /// recovers: the interrupted commit, detached and made again, lands the
+    /// commit root of a run that never failed. Scenario: SHA-256 is added
+    /// and deleted, then the re-adding commit's leaf write fails after the
+    /// algorithm's resume landed; the principal is detached onto a fresh log
+    /// and the commit repeated.
+    /// Turns red if: the retried commit finds the algorithm already open and
+    /// fails (or leaves it open with no variant), or the detached log cannot
+    /// resume an algorithm that is open over no leaf.
+    #[tokio::test]
+    async fn a_crash_between_the_algorithm_returning_and_the_leaf_recovers() {
+        let k = keys();
+        let (mut control, _) = principal(&k).await;
+        commit_key(&mut control, &k.owner, "create", &k.es256, T + 1)
+            .await
+            .expect("create es256");
+        commit_key(&mut control, &k.owner, "delete", &k.es256, T + 3)
+            .await
+            .expect("delete es256");
+        commit_key(&mut control, &k.owner, "create", &k.es256_again, T + 5)
+            .await
+            .expect("re-add es256");
+        let expected = control.cr().expect("cr").clone();
+
+        let (mut p, probe) = principal(&k).await;
+        commit_key(&mut p, &k.owner, "create", &k.es256, T + 1)
+            .await
+            .expect("create es256");
+        commit_key(&mut p, &k.owner, "delete", &k.es256, T + 3)
+            .await
+            .expect("delete es256");
+        probe.fail_appends.store(true, Ordering::SeqCst);
+        let failed = commit_key(&mut p, &k.owner, "create", &k.es256_again, T + 5).await;
+        assert!(matches!(failed, Err(Error::Storage(_))), "got {failed:?}");
+        probe.fail_appends.store(false, Ordering::SeqCst);
+        let mut detached = p.detach().await.expect("the interrupted log detaches");
+        commit_key(&mut detached, &k.owner, "create", &k.es256_again, T + 5)
+            .await
+            .expect("the commit retried");
+        assert_eq!(*detached.cr().expect("cr"), expected);
+    }
 }
