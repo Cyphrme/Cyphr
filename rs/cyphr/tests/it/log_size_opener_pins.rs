@@ -166,7 +166,7 @@ async fn an_opener_whose_pre_holds_its_own_family_is_refused() {
     let opener = json!({
         "index": 25,
         "leaf": p.log_path(HashAlg::Sha256, 25, n).await.expect("path"),
-        "opening": p.log_opening(25).expect("opening"),
+        "opening": p.log_opening(25).await.expect("opening"),
         "bounds": nested,
         "openers": prefix["openers"],
     });

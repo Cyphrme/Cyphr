@@ -5,7 +5,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use super::wire::{Cert, Children, ConsW, EndW, OpenerW, OpeningW, PathW, StitchW, Terminal};
+use super::wire::{
+    BindingW, Cert, Children, ConsW, EndW, OpenerW, OpeningW, PathW, StitchW, Terminal,
+};
 use super::{Cause as ProofError, Certificate, Claim, ProveError, Root};
 use crate::commit_root::hash_alg_to_u64;
 use crate::state::TaggedDigest;
@@ -197,8 +199,17 @@ impl<S: eml::Storage> Principal<S> {
         Ok(ConsW { alg, proof })
     }
 
+    /// What the Commit Root of a log of `size` commits binds.
+    async fn binding_at(&self, size: u64) -> Result<BindingW, ProofError> {
+        self.commit_trees()
+            .binding_at(size)
+            .await
+            .map(BindingW)
+            .map_err(storage)
+    }
+
     /// Commit `s` opened for a stitch.
-    fn opening_at(&self, s: u64) -> Result<OpeningW, ProofError> {
+    async fn opening_at(&self, s: u64) -> Result<OpeningW, ProofError> {
         let commit = self.held(s)?;
         let (closing_tx, mutations) = (commit.commit_tx(), commit.mutations());
         // Admission refuses every commit transaction of several cozies.
@@ -241,6 +252,7 @@ impl<S: eml::Storage> Principal<S> {
             coz: closing.raw().wire().get().as_bytes().to_vec(),
             fwd,
             cells: self.cells_of(s - 1)?,
+            binding: self.binding_at(s).await?,
         })
     }
 
@@ -318,7 +330,7 @@ impl<S: eml::Storage> Principal<S> {
         Ok(OpenerW {
             index: x,
             leaf: self.path(alg, x, size).await?,
-            opening: self.opening_at(x)?,
+            opening: self.opening_at(x).await?,
             bounds,
             openers,
         })
@@ -331,7 +343,7 @@ impl<S: eml::Storage> Principal<S> {
             out.push(StitchW {
                 alg: hop.family,
                 leaf: self.path(hop.family, hop.s, hop.size).await?,
-                opening: self.opening_at(hop.s)?,
+                opening: self.opening_at(hop.s).await?,
                 bounds,
                 openers,
             });
@@ -368,12 +380,14 @@ impl<S: eml::Storage> Principal<S> {
             )));
         }
         let top = self.cells_of(size - 1)?;
+        let top_binding = self.binding_at(size).await?;
         let (hops, family, cur) = self.plan(size, index, false)?;
         let stitches = self.stitches(&hops).await?;
         let terminal = Terminal::Path(self.path(family, index, cur).await?);
         let (bounds, openers) = self.bounds(family, cur, Some(index), Some(index)).await?;
         checked(Cert {
             top,
+            top_binding,
             base: None,
             stitches,
             terminal,
@@ -390,13 +404,16 @@ impl<S: eml::Storage> Principal<S> {
             )));
         }
         let (base, top) = (self.cells_of(from - 1)?, self.cells_of(to - 1)?);
+        let (base_binding, top_binding) =
+            (self.binding_at(from).await?, self.binding_at(to).await?);
         let (hops, family, cur) = self.plan(to, from - 1, true)?;
         let stitches = self.stitches(&hops).await?;
         let terminal = Terminal::Consistency(self.consistency(family, from, cur).await?);
         let (bounds, openers) = self.bounds(family, cur, None, None).await?;
         checked(Cert {
             top,
-            base: Some(base),
+            top_binding,
+            base: Some((base, base_binding)),
             stitches,
             terminal,
             bounds,
@@ -433,8 +450,8 @@ impl<S: eml::Storage> Principal<S> {
     /// arrow or state root to open.
     #[cfg(feature = "test-utils")]
     #[doc(hidden)]
-    pub fn log_opening(&self, index: u64) -> Result<serde_json::Value, ProveError> {
-        let o = self.opening_at(index)?;
+    pub async fn log_opening(&self, index: u64) -> Result<serde_json::Value, ProveError> {
+        let o = self.opening_at(index).await?;
         Ok(super::wire::opening_json(&o).map_err(storage)?)
     }
 

@@ -421,14 +421,16 @@ impl<S: eml::Storage> CommitTrees<S> {
         let storage = |e: String| crate::error::Error::Storage(e);
         let sealed = self.log.seal().await.map_err(|e| storage(e.to_string()))?;
         let mut hashers: Vec<(u64, Box<dyn eml::Hasher>)> = Vec::new();
-        // Every registered algorithm, one that left included: the seal
-        // carries a closed algorithm's frontier at its close, and resume
-        // restores it so its return is the same algorithm.
+        // Every registered algorithm, one that left or one open over no
+        // leaf yet included: the seal carries a closed algorithm's frontier
+        // at its close and an idle one's at the seal, and resume restores
+        // each so its return is the same algorithm.
         let registered = sealed
             .frontiers()
             .iter()
             .map(|(id, _)| id)
-            .chain(sealed.dormant_frontiers().iter().map(|(id, _)| id));
+            .chain(sealed.dormant_frontiers().iter().map(|(id, _)| id))
+            .chain(sealed.idle_frontiers().iter().map(|(id, _)| id));
         for alg_id in registered {
             let alg = u64_to_hash_alg(*alg_id)?;
             hashers.push((*alg_id, Box::new(MaltHasher::new(alg))));
@@ -496,7 +498,16 @@ impl<S: eml::Storage> CommitTrees<S> {
     ///
     /// A storage error.
     pub(crate) async fn set_active_algorithms(&mut self, wanted: &[u64]) -> LogResult<(), S> {
-        for (alg_id, epochs) in self.log.committed_epochs_at(self.log.count()) {
+        // The registration, not the commitment: an algorithm resumed by an
+        // interrupted commit is open here though no leaf yet covers it, and
+        // the retry must find it open rather than resume it again.
+        let registered = self
+            .log
+            .storage()
+            .load_algorithm_metas()
+            .await
+            .map_err(LogError::<S>::Storage)?;
+        for (alg_id, epochs) in registered {
             let active = epochs.last().is_some_and(|&(_, end)| end == u64::MAX);
             match (active, wanted.contains(&alg_id)) {
                 (true, false) => self.log.remove_algorithm(alg_id).await?,
@@ -602,24 +613,64 @@ impl<S: eml::Storage> CommitTrees<S> {
             .map_err(LogError::<S>::Storage)
     }
 
-    /// Get root hash for the algorithm.
+    /// The algorithm's Commit Root cell: its EML binding root under that
+    /// algorithm's own hash (SPEC 12.2). The binding root folds every
+    /// active algorithm's member root, so with one active algorithm it is
+    /// that member root.
     ///
     /// # Errors
     ///
-    /// `UnknownAlgorithm` if `alg_id` is not registered.
-    pub fn root(&self, alg_id: u64) -> LogResult<Vec<u8>, S> {
-        self.log.root_for(alg_id)
+    /// `UnknownAlgorithm` if `alg_id` is not registered, or a storage
+    /// error.
+    pub async fn root(&self, alg_id: u64) -> LogResult<Vec<u8>, S> {
+        self.log.combined_root_for(alg_id).await
     }
 
-    /// Get the algorithm's root hash as of a historical tree size: the
-    /// root the tree had immediately after its `size`-th leaf was
-    /// appended, not the tree's current root.
+    /// The algorithm's Commit Root cell as of a historical tree size: the
+    /// binding root the log had immediately after its `size`-th leaf was
+    /// appended, not its current one.
     ///
     /// # Errors
     ///
     /// `UnknownAlgorithm`, an out-of-range size, or a storage error.
     pub async fn root_at(&self, alg_id: u64, size: u64) -> LogResult<Vec<u8>, S> {
+        self.log.combined_root_at(alg_id, size).await
+    }
+
+    /// The algorithm's own current tree root (its member root, the one
+    /// inclusion and consistency proofs reach).
+    ///
+    /// # Errors
+    ///
+    /// `UnknownAlgorithm` if `alg_id` is not registered.
+    pub fn member_root(&self, alg_id: u64) -> LogResult<Vec<u8>, S> {
+        self.log.root_for(alg_id)
+    }
+
+    /// The algorithm's own tree root (its member root, the one inclusion
+    /// and consistency proofs reach) as of a historical tree size.
+    ///
+    /// # Errors
+    ///
+    /// `UnknownAlgorithm`, an out-of-range size, or a storage error.
+    pub async fn member_root_at(&self, alg_id: u64, size: u64) -> LogResult<Vec<u8>, S> {
         self.log.root_for_at(alg_id, size).await
+    }
+
+    /// The member roots and epoch timeline every algorithm's binding root
+    /// at `size` commits to, packaged for a verifier holding those
+    /// binding roots.
+    ///
+    /// # Errors
+    ///
+    /// `UnknownAlgorithm`, an out-of-range size, or a storage error.
+    pub(crate) async fn binding_at(&self, size: u64) -> LogResult<eml::BindingProof, S> {
+        let alg_epochs = self.log.committed_epochs_at(size);
+        let mut member_roots = Vec::new();
+        for id in eml::committed_active_algs(&alg_epochs, size) {
+            member_roots.push((id, self.log.root_for_at(id, size).await?));
+        }
+        Ok(eml::BindingProof::produce(member_roots, alg_epochs))
     }
 
     /// Generate an inclusion proof for the leaf at `index`, against the
@@ -711,8 +762,9 @@ pub fn u64_to_hash_alg(id: u64) -> crate::error::Result<HashAlg> {
         .ok_or_else(|| crate::error::Error::UnsupportedAlgorithm(id.to_string()))
 }
 
-/// Assemble a `CommitRoot` `MultihashDigest` from the EML Log.
-pub fn commit_root_from_trees<S: eml::Storage>(
+/// Assemble a `CommitRoot` `MultihashDigest` from the EML Log: each
+/// variant is that algorithm's binding root.
+pub async fn commit_root_from_trees<S: eml::Storage>(
     log: &CommitTrees<S>,
     algs: &[HashAlg],
 ) -> crate::error::Result<CommitRoot> {
@@ -721,6 +773,7 @@ pub fn commit_root_from_trees<S: eml::Storage>(
         let alg_id = hash_alg_to_u64(alg);
         let root = log
             .root(alg_id)
+            .await
             .map_err(|e| crate::error::Error::Storage(e.to_string()))?;
         variants.insert(alg, root.into_boxed_slice());
     }
@@ -764,7 +817,7 @@ pub(crate) fn commit_root_from_staged<S: eml::Storage>(
     let mut variants = BTreeMap::new();
     for &alg in algs {
         let root = staged
-            .root_for(hash_alg_to_u64(alg))
+            .combined_root_for(hash_alg_to_u64(alg))
             .map_err(|e| crate::error::Error::Storage(e.to_string()))?;
         variants.insert(alg, root.into_boxed_slice());
     }
@@ -864,9 +917,17 @@ mod tests {
         commit_leaf_to(&mut detached, &[1, 3], 3).await;
         commit_leaf_to(&mut reopened, &[1, 3], 3).await;
         for id in [1, 3] {
-            let want = whole.root(id).expect("root");
-            assert_eq!(detached.root(id).expect("root"), want, "detached, alg {id}");
-            assert_eq!(reopened.root(id).expect("root"), want, "reopened, alg {id}");
+            let want = whole.root(id).await.expect("root");
+            assert_eq!(
+                detached.root(id).await.expect("root"),
+                want,
+                "detached, alg {id}"
+            );
+            assert_eq!(
+                reopened.root(id).await.expect("root"),
+                want,
+                "reopened, alg {id}"
+            );
         }
     }
 }

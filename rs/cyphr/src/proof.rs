@@ -46,6 +46,10 @@ macro_rules! causes {
     /// commit: the arrow does not recompute.
     #[error("commit opening does not bind the arrow")]
     Arrow,
+    /// A member root is not the one the Commit Root's binding root commits
+    /// to.
+    #[error("member root is not bound by the commit root")]
+    Binding,
     /// A Principal Tree opening does not fold to the Principal Root it must.
     #[error("principal tree opening does not fold to the principal root")]
     PtCell,
@@ -138,6 +142,7 @@ impl From<Cause> for ProofError {
             Cause::Path
             | Cause::Arrow
             | Cause::PtCell
+            | Cause::Binding
             | Cause::Key
             | Cause::Family
             | Cause::Mismatch(_) => Self::Refuted(Detail(c)),
@@ -292,9 +297,9 @@ impl<'a> Anchor<'a> {
         }
     }
 
-    /// The family roots of the Commit Root at `from` commits. A holder of
-    /// the chain reads them from its own cells; a pin has only the root, so
-    /// the certificate's `base` opening is folded to it.
+    /// The family binding roots of the Commit Root at `from` commits. A
+    /// holder of the chain reads them from its own cells; a pin has only the
+    /// root, so the certificate's `base` opening is folded to it.
     fn old_roots(&self, from: u64, base: &wire::Children) -> Result<verify::Roots, Cause> {
         match &self.0 {
             Pins::Chain(state) => {

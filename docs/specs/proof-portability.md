@@ -121,6 +121,31 @@ variants are child 1. No cell payload, no key and no tree built by the
 verifier are involved; a PR nonce is not visible as a nonce at all, and past
 256 nonces they are one digest.
 
+## The binding step
+
+Child 1 of a family's list is that family's EML binding root, not its
+member root (the root of its own tree, which the log paths and
+consistency proofs reach). Each place a certificate carries a
+`pt_children` (`top`, `base`, a stitch's opening) therefore carries a
+`binding` beside it:
+
+```text
+"binding": {
+  "member_roots": [[alg_id, bytes]],          // one per family active at the size
+  "alg_epochs":   [[alg_id, [[start, end]]]]  // the committed timeline; end 2^64-1 while open
+}
+```
+
+The verifier hands these to polydigest's `BindingProof::verify` with each
+family's child 1 as its trusted binding root, under that family's own
+hash, at the log size the cell belongs to, and reads each family's member
+root from `member_roots` only when it passes. A member root a binding root
+does not commit to is refused (`Binding`); for the `base` of an extension
+that means the log is not an extension of the held root. Verification
+folds nothing itself. With one active family the binding root is its
+member root (promotion), and the witness is one member root and the
+timeline.
+
 `verify_transaction_inclusion` is `proof::verify` pinned at `Root { size, pr }`
 with a `Member` claim: one verifier per claim, with no second copy of its
 fold. The log half (the commit's transaction root as the leaf at `index`) is

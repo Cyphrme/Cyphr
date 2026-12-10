@@ -6,8 +6,8 @@
 //! stitch, what the arrow's `pre` binds under the conversion rule.
 
 use super::wire::{
-    Cert, Children, ConsW, EndW, MAX_OPENER_DEPTH, OpenerW, OpeningW, PathW, StitchW, Terminal,
-    width,
+    BindingW, Cert, Children, ConsW, EndW, MAX_OPENER_DEPTH, OpenerW, OpeningW, PathW, StitchW,
+    Terminal, width,
 };
 use super::{Anchor, Cause as ProofError, Certificate, Root};
 use crate::commit_root::{MaltHasher, hash_alg_to_u64};
@@ -95,6 +95,39 @@ pub(super) fn cr_roots(cells: &Children, of: &[HashAlg]) -> Result<Roots, ProofE
                 .and_then(|l| l.get(1))
                 .map(|d| (a, d.clone()))
                 .ok_or(ProofError::PtCell)
+        })
+        .collect()
+}
+
+/// The member roots the Commit Root's binding roots `roots` commit to at a
+/// log of `size`: each family's cell is its binding root, and polydigest
+/// recomputes it from the shared member roots and epoch timeline. A cell
+/// the witness does not reproduce is refused, so no member root is read
+/// from a root it is not bound by.
+fn member_roots(roots: Roots, size: u64, binding: &BindingW) -> Result<Roots, ProofError> {
+    let hashers: Vec<MaltHasher> = roots.iter().map(|(a, _)| MaltHasher::new(*a)).collect();
+    let trusted: Vec<eml::TrustedBindingRoot<'_>> = roots
+        .iter()
+        .zip(&hashers)
+        .map(|((a, r), h)| eml::TrustedBindingRoot {
+            alg_id: hash_alg_to_u64(*a),
+            hasher: h,
+            root: r,
+        })
+        .collect();
+    if !binding.0.verify(&trusted, size, eml::LOG_ARITY) {
+        return Err(ProofError::Binding);
+    }
+    roots
+        .into_iter()
+        .map(|(a, _)| {
+            let id = hash_alg_to_u64(a);
+            binding
+                .0
+                .member_roots
+                .iter()
+                .find_map(|(i, m)| (*i == id).then(|| (a, m.clone())))
+                .ok_or(ProofError::Binding)
         })
         .collect()
 }
@@ -399,7 +432,8 @@ fn open_leaf(alg: HashAlg, root: &[u8], leaf: &PathW, o: &OpeningW) -> Result<Ro
     if !reaches(alg, digest, leaf, root) {
         return Err(ProofError::Path);
     }
-    Ok(open_stitch(alg, digest, o)?.0)
+    // The state before the commit is a log of `leaf.index` commits.
+    member_roots(open_stitch(alg, digest, o)?.0, leaf.index, &o.binding)
 }
 
 /// Cross every stitch from `roots` at `size`: the roots and size reached.
@@ -454,7 +488,8 @@ pub(super) fn membership(
     let pr = anchor
         .pr_at(size)
         .ok_or_else(|| asked(format!("the anchor pins no root at size {size}")))?;
-    let (roots, cur) = walk(open_pinned(&cert.top, pr)?, size, &cert.stitches)?;
+    let top = member_roots(open_pinned(&cert.top, pr)?, size, &cert.top_binding)?;
+    let (roots, cur) = walk(top, size, &cert.stitches)?;
     let root = root_of(&roots, path.alg)?;
     if path.size != cur || path.index != index {
         return Err(mismatch(format!(
@@ -524,8 +559,22 @@ pub(super) fn extension(
             head.size
         )));
     }
-    let old = anchor.old_roots(from, base)?;
-    let (roots, cur) = walk(open_pinned(&cert.top, &head.pr)?, head.size, &cert.stitches)?;
+    // The held root at `from` is what the base's binding must reproduce; a
+    // log that does not is another history than the one held, so not an
+    // extension of it.
+    let old = member_roots(anchor.old_roots(from, &base.0)?, from, &base.1).map_err(|e| {
+        if e == ProofError::Binding {
+            ProofError::NotAnExtension
+        } else {
+            e
+        }
+    })?;
+    let top = member_roots(
+        open_pinned(&cert.top, &head.pr)?,
+        head.size,
+        &cert.top_binding,
+    )?;
+    let (roots, cur) = walk(top, head.size, &cert.stitches)?;
     let (old, new) = (root_of(&old, *alg)?, root_of(&roots, *alg)?);
     let holds = match from.cmp(&cur) {
         std::cmp::Ordering::Greater => false,

@@ -121,7 +121,7 @@ async fn honest_inclusion_proofs_still_verify() {
     for size in 1..=17u64 {
         let leaves = digests(size);
         let t = log_of(&leaves).await;
-        let root = t.root(alg_id()).expect("root");
+        let root = t.member_root(alg_id()).expect("root");
         for i in 0..size {
             let p = t.inclusion_proof(alg_id(), i).await.expect("proof");
             assert!(
@@ -165,7 +165,7 @@ async fn honest_proofs_of_a_late_family_still_verify() {
                 }
                 t.append(&late_leaf(i)).await.expect("append");
             }
-            let root = t.root(sha512).expect("root");
+            let root = t.member_root(sha512).expect("root");
             for i in late..size {
                 let p = t.inclusion_proof(sha512, i).await.expect("proof");
                 let leaf = h512.hash(format!("512 leaf {i}").as_bytes());
@@ -176,7 +176,7 @@ async fn honest_proofs_of_a_late_family_still_verify() {
             }
             for old in (late + 1)..size {
                 let c = t.consistency_proof(sha512, old).await.expect("consistency");
-                let old_root = t.root_at(sha512, old).await.expect("old root");
+                let old_root = t.member_root_at(sha512, old).await.expect("old root");
                 assert!(
                     verify_consistency(&h512, old, size, &c, &old_root, &root),
                     "honest consistency refused in the late family: {old} to {size}, begun at \
@@ -225,7 +225,7 @@ async fn honest_proofs_of_a_retired_then_resumed_family_still_verify() {
                         .await
                         .expect("append");
                 }
-                let root = t.root(sha512).expect("root");
+                let root = t.member_root(sha512).expect("root");
                 for i in (0..size).filter(|&i| present(i, retired, resumed)) {
                     let Ok(p) = t.inclusion_proof(sha512, i).await else {
                         continue;
@@ -240,7 +240,7 @@ async fn honest_proofs_of_a_retired_then_resumed_family_still_verify() {
                 for old in (1..size).filter(|&old| present(old - 1, retired, resumed)) {
                     let (Ok(c), Ok(old_root)) = (
                         t.consistency_proof(sha512, old).await,
-                        t.root_at(sha512, old).await,
+                        t.member_root_at(sha512, old).await,
                     ) else {
                         continue;
                     };
@@ -267,10 +267,10 @@ async fn honest_consistency_proofs_still_verify() {
     for new in 2..=17u64 {
         let leaves = digests(new);
         let t = log_of(&leaves).await;
-        let new_root = t.root(alg_id()).expect("root");
+        let new_root = t.member_root(alg_id()).expect("root");
         for old in 1..new {
             let c = t.consistency_proof(alg_id(), old).await.expect("proof");
-            let old_root = t.root_at(alg_id(), old).await.expect("old root");
+            let old_root = t.member_root_at(alg_id(), old).await.expect("old root");
             assert!(
                 verify_consistency(&hasher(), old, new, &c, &old_root, &new_root),
                 "honest consistency refused: {old} to {new}"
@@ -297,7 +297,7 @@ async fn a_self_sibling_step_is_never_accepted() {
     for size in 1..=9u64 {
         let leaves = digests(size);
         let t = log_of(&leaves).await;
-        let root = t.root(alg_id()).expect("root");
+        let root = t.member_root(alg_id()).expect("root");
         for i in 0..size {
             let honest = t.inclusion_proof(alg_id(), i).await.expect("proof");
             for padded in paddings(&leaves[i as usize], &honest.path, 1) {
@@ -334,7 +334,7 @@ async fn a_self_sibling_step_is_never_accepted() {
 async fn four_leaves_cannot_pass_for_eight() {
     let leaves = digests(4);
     let t = log_of(&leaves).await;
-    let root = t.root(alg_id()).expect("root");
+    let root = t.member_root(alg_id()).expect("root");
     let (x, y) = (
         hasher().node(&[&leaves[0], &leaves[1]]),
         hasher().node(&[&leaves[2], &leaves[3]]),
@@ -369,7 +369,7 @@ async fn two_self_sibling_steps_are_refused_too() {
     for size in 1..=5u64 {
         let leaves = digests(size);
         let t = log_of(&leaves).await;
-        let root = t.root(alg_id()).expect("root");
+        let root = t.member_root(alg_id()).expect("root");
         for i in 0..size {
             let honest = t.inclusion_proof(alg_id(), i).await.expect("proof");
             for padded in paddings(&leaves[i as usize], &honest.path, 2) {
@@ -411,10 +411,10 @@ async fn a_self_sibling_step_in_the_consistency_climb_is_refused() {
     for new in 2..=9u64 {
         let leaves = digests(new);
         let t = log_of(&leaves).await;
-        let new_root = t.root(alg_id()).expect("root");
+        let new_root = t.member_root(alg_id()).expect("root");
         for old in 1..new {
             let honest = t.consistency_proof(alg_id(), old).await.expect("proof");
-            let old_root = t.root_at(alg_id(), old).await.expect("old root");
+            let old_root = t.member_root_at(alg_id(), old).await.expect("old root");
             for padded in paddings(&honest.boundary_hash, &honest.peak_path, 1) {
                 let forged = ConsistencyProof {
                     peak_path: padded,
@@ -458,14 +458,14 @@ async fn equal_new_peaks_do_not_prove_a_wrong_from() {
     let r2 = hasher().node(&[&leaves[0], &leaves[1]]);
     let r3 = hasher().node(&[&r2, &leaves[2]]);
     assert_eq!(
-        t.root(alg_id()).expect("root"),
+        t.member_root(alg_id()).expect("root"),
         r3,
         "the model of 3 leaves is the engine's"
     );
     // Controls: the two honest extensions into this root.
     for old in [1u64, 2] {
         let c = t.consistency_proof(alg_id(), old).await.expect("proof");
-        let old_root = t.root_at(alg_id(), old).await.expect("old root");
+        let old_root = t.member_root_at(alg_id(), old).await.expect("old root");
         assert!(
             verify_consistency(&hasher(), old, 3, &c, &old_root, &r3),
             "control: honest {old} to 3"
@@ -498,9 +498,9 @@ async fn equal_new_peaks_in_the_honest_bag_are_refused() {
     let mut leaves = digests(2);
     leaves.push(hasher().node(&[&leaves[0], &leaves[1]]));
     let t = log_of(&leaves).await;
-    let new_root = t.root(alg_id()).expect("root");
+    let new_root = t.member_root(alg_id()).expect("root");
     let c = t.consistency_proof(alg_id(), 2).await.expect("proof");
-    let old_root = t.root_at(alg_id(), 2).await.expect("old root");
+    let old_root = t.member_root_at(alg_id(), 2).await.expect("old root");
     assert_eq!(
         c.new_peaks[0], c.new_peaks[1],
         "setup: the two new peaks are equal"
@@ -522,9 +522,9 @@ async fn equal_old_peaks_in_the_honest_bag_are_refused() {
     leaves.push(hasher().node(&[&leaves[0], &leaves[1]]));
     leaves.push(hasher().hash(b"leaf 3"));
     let t = log_of(&leaves).await;
-    let new_root = t.root(alg_id()).expect("root");
+    let new_root = t.member_root(alg_id()).expect("root");
     let c = t.consistency_proof(alg_id(), 3).await.expect("proof");
-    let old_root = t.root_at(alg_id(), 3).await.expect("old root");
+    let old_root = t.member_root_at(alg_id(), 3).await.expect("old root");
     assert_eq!(
         c.new_peaks.len(),
         1,
