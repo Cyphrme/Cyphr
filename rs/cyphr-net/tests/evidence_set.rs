@@ -350,6 +350,11 @@ fn honest_items_are_not_rejected_for_a_holder_on_the_other_branch() {
             "honest items rejected: {:?}",
             set.rejected
         );
+        assert_eq!(
+            set.extensions.len(),
+            DEPTH - 1,
+            "each honest extension is proved"
+        );
     });
 }
 
