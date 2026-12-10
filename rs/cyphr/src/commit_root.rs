@@ -421,14 +421,16 @@ impl<S: eml::Storage> CommitTrees<S> {
         let storage = |e: String| crate::error::Error::Storage(e);
         let sealed = self.log.seal().await.map_err(|e| storage(e.to_string()))?;
         let mut hashers: Vec<(u64, Box<dyn eml::Hasher>)> = Vec::new();
-        // Every registered algorithm, one that left included: the seal
-        // carries a closed algorithm's frontier at its close, and resume
-        // restores it so its return is the same algorithm.
+        // Every registered algorithm, one that left or one open over no
+        // leaf yet included: the seal carries a closed algorithm's frontier
+        // at its close and an idle one's at the seal, and resume restores
+        // each so its return is the same algorithm.
         let registered = sealed
             .frontiers()
             .iter()
             .map(|(id, _)| id)
-            .chain(sealed.dormant_frontiers().iter().map(|(id, _)| id));
+            .chain(sealed.dormant_frontiers().iter().map(|(id, _)| id))
+            .chain(sealed.idle_frontiers().iter().map(|(id, _)| id));
         for alg_id in registered {
             let alg = u64_to_hash_alg(*alg_id)?;
             hashers.push((*alg_id, Box::new(MaltHasher::new(alg))));
@@ -496,7 +498,16 @@ impl<S: eml::Storage> CommitTrees<S> {
     ///
     /// A storage error.
     pub(crate) async fn set_active_algorithms(&mut self, wanted: &[u64]) -> LogResult<(), S> {
-        for (alg_id, epochs) in self.log.committed_epochs_at(self.log.count()) {
+        // The registration, not the commitment: an algorithm resumed by an
+        // interrupted commit is open here though no leaf yet covers it, and
+        // the retry must find it open rather than resume it again.
+        let registered = self
+            .log
+            .storage()
+            .load_algorithm_metas()
+            .await
+            .map_err(LogError::<S>::Storage)?;
+        for (alg_id, epochs) in registered {
             let active = epochs.last().is_some_and(|&(_, end)| end == u64::MAX);
             match (active, wanted.contains(&alg_id)) {
                 (true, false) => self.log.remove_algorithm(alg_id).await?,
